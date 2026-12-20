@@ -1,0 +1,17 @@
+[package]
+name = "regrowtopia_rust"
+version = "0.1.0"
+edition = "2024"
+description = "Reimplementasi klien ReGrowtopia (Growtopia) dalam Rust, ditargetkan ke WebAssembly."
+license = "GPL-3.0-only"
+repository = "https://github.com/RebanaDev/regrowtopia-rust"
+readme = "README.md"
+keywords = ["growtopia", "wasm", "reimplementasi", "gim"]
+categories = ["games"]
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[profile.release]
+lto = true
+codegen-units = 1
