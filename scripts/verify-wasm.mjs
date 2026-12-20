@@ -52,11 +52,13 @@ const tileFunctions = [
 const [tileBoundsId, tileBoundsName] = [1099, "geom_tile_set_grid_bounds"];
 const [tileAnchorId, tileAnchorName] = [1725, "geom_tile_render_anchor"];
 const [tileAdjustId, tileAdjustName] = [3239, "geom_tile_adjust_render_anchor"];
+const [tilePositionId, tilePositionName] = [2111, "geom_tile_render_position"];
 
 const expected = [
   tileBoundsName,
   tileAnchorName,
   tileAdjustName,
+  tilePositionName,
   ...tileFunctions.map(([, name]) => name),
   ...pointTransformFunctions.map(([, name]) => name),
   ...quantizationFunctions.map(([, name]) => name),
@@ -302,6 +304,36 @@ const runTileBounds = (dst, x, y, grid) =>
   }
 }
 
+const tilePositionSize = 46;
+const runTilePosition = (dst, src, flags, active, dx, dy) =>
+  wasmExports[tilePositionName](recordBase + dst, recordBase + src, flags, active, dx, dy);
+const writeTilePosition = (src, floats, item, mode, flipped) => {
+  floats.forEach((value, i) => recordView.setFloat32(src + 4 * i, value, true));
+  recordView.setInt32(src + 40, item, true);
+  recordBytes.set([mode, flipped], src + 44);
+};
+const tilePositionInputs = [8, 19, 2, -3, -31.5, 33.25, -0.5, 47, 1.25, 0.25];
+{
+  const src = 1;
+  const dst = recordBytes.length - 8;
+  for (const [mode, flags, expected] of [[0, 8, [10, 8]], [2, 0x100, [10, 16]],
+    [1, 0x104, [14.5, 42]], [1, 0x108, [14.5, 34]]]) {
+    recordBytes.fill(0xa5);
+    writeTilePosition(src, tilePositionInputs, 42, mode, 255);
+    const bytes = recordBytes.slice();
+    const view = new DataView(bytes.buffer);
+    expected.forEach((value, i) => view.setFloat32(dst + 4 * i, value, true));
+    runTilePosition(dst, src, flags, -1, 3, -4);
+    assert.deepEqual(recordBytes, bytes, tilePositionName);
+  }
+  const before = recordBytes.slice();
+  for (const [d, s] of [[-1, src], [dst + 1, src], [dst, -1],
+    [dst, recordBytes.length - tilePositionSize + 1]]) {
+    assert.throws(() => runTilePosition(d, s, 8, 1, 3, -4), WebAssembly.RuntimeError, tilePositionName);
+    assert.deepEqual(recordBytes, before, tilePositionName);
+  }
+}
+
 const runRectRecord = (name, dst, src) => wasmExports[name](recordBase + dst, recordBase + src);
 for (const { name, srcSize, slots } of rectRecordCases) {
   recordBytes.fill(0xa5);
@@ -487,12 +519,13 @@ if (process.argv[2] === "--original-wat") {
     const pattern = new RegExp(`^  \\(func \\(;${id};\\) \\(type \\d+\\)([\\s\\S]*?)(?=^  \\S)`, "m");
     const match = originalWat.match(pattern);
     assert.ok(match, `fungsi WAT ${id} tidak ditemukan`);
-    const body = match[1].replace(/\bcall (538|1418|2656|3239)\b/g, "call $f$1");
+    const body = match[1].replace(/\bcall (538|1418|1725|2656|3239)\b/g, "call $f$1");
     return `(func $f${id}${name ? ` (export "${name}")` : ""}${body}`;
   };
   const functions = [
     fn(tileBoundsId, tileBoundsName),
     fn(tileAnchorId, tileAnchorName), fn(tileAdjustId, tileAdjustName),
+    fn(tilePositionId, tilePositionName),
     ...tileFunctions.map(([id, name]) => fn(id, name)),
     ...pointTransformFunctions.map(([id, name]) => fn(id, name)),
     ...quantizationFunctions.map(([id, name]) => fn(id, name)),
@@ -666,6 +699,76 @@ if (process.argv[2] === "--original-wat") {
       }
     }
     console.log(`OK: WAT ${id} (${name}), ${exact + nan} kasus: ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
+  }
+  {
+    const source = 1024;
+    const output = 7;
+    const layoutEntry = itemTable + 7 * 332;
+    const fields = [56, 60, 88, 92, 72, 76, 80, 84, 304, 308];
+    let exact = 0;
+    let nan = 0;
+    const compare = (dst, src, item, mode, flipped, layoutItem, flags, flag, dx, dy) => {
+      setCatalog(flag, dx, dy);
+      renderRef.setUint8(layoutEntry + 164, flags);
+      fields.forEach((offset, i) => {
+        renderRef.setUint32(source + offset, recordView.getUint32(src + 4 * i, true), true);
+      });
+      renderRef.setInt32(source + 96, item, true);
+      renderRef.setUint8(source + 132, flipped);
+      renderRef.setUint8(source + 277, mode);
+      // Referensi memakai rentang terpisah; ABI ringkas membaca masukan sebelum menulis.
+      const expected = recordBytes.slice();
+      const resolvedFlags = layoutItem === 7 ? flags : 0;
+      const active = item === 42 && flag === 1;
+      original[tilePositionName](output, source, layoutItem);
+      runTilePosition(dst, src, resolvedFlags, Number(active), dx, dy);
+      const context = `WAT ${tilePositionId}: dst=${dst}, src=${src}, mode=${mode}, flip=${flipped}, item=${item}, layout=${layoutItem}, flags=${flags}, metadata=${flag}`;
+      let sameBits = true;
+      for (const offset of [0, 4]) {
+        const want = renderRef.getUint32(output + offset, true);
+        const got = recordView.getUint32(dst + offset, true);
+        if (want !== got) {
+          assert.ok(Number.isNaN(fromBits(want)) && Number.isNaN(fromBits(got)), context);
+          sameBits = false;
+        }
+      }
+      expected.set(new Uint8Array(original.memory.buffer, output, 8), dst);
+      // Hanya representasi NaN keluaran yang boleh berbeda; byte lain harus tetap sama.
+      if (!sameBits) expected.set(recordBytes.subarray(dst, dst + 8), dst);
+      assert.deepEqual(recordBytes, expected, context);
+      if (sameBits) exact += 1;
+      else nan += 1;
+    };
+    const run = (dst, src, item, mode, flip, layout, flags, flag, dx, dy, edge) => {
+      recordBytes.fill(0xa5);
+      writeTilePosition(src, tilePositionInputs, item, mode, flip);
+      if (edge) recordView.setUint32(src + 4 * edge[0], edge[1], true);
+      compare(dst, src, item, mode, flip, layout, flags, flag, dx, dy);
+    };
+    for (const mode of [0, 1, 2, 255]) {
+      for (const flip of [0, 1, 2, 255]) {
+        for (const item of [-1, 0, 42, 43, 652, 12058]) {
+          for (const [layout, flags] of [[-1, 8], [43, 8], [7, 0], [7, 4], [7, 8], [7, 255]]) {
+            for (const flag of [0, 1, 2]) run(71, 1, item, mode, flip, layout, flags, flag, 3, -4);
+          }
+        }
+      }
+    }
+    // Cakup semua pasangan alamat ABI valid dengan dan tanpa jangkar.
+    for (let src = 0; src <= recordBytes.length - tilePositionSize; src += 1) {
+      for (let dst = 0; dst <= recordBytes.length - 8; dst += 1) {
+        for (const mode of [0, 1]) run(dst, src, 42, mode, 255, 7, 8, 1, -0x80000000, 0x7fffffff);
+      }
+    }
+    for (let field = 0; field < fields.length; field += 1) {
+      for (const bits of [0, 0x80000000, 1, 0x80000001, 0x7f7fffff, 0xff7fffff,
+        0x7f800000, 0xff800000, 0x7fc12345, 0xff812345]) {
+        for (const mode of [0, 1]) {
+          for (const flags of [0, 8]) run(35, 19, 42, mode, 1, 7, flags, 1, 3, -4, [field, bits]);
+        }
+      }
+    }
+    console.log(`OK: WAT ${tilePositionId} (${tilePositionName}), ${exact + nan} kasus: ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
   }
   const refPointTransform = new DataView(original.memory.buffer);
   for (const [id, name, args] of pointTransformFunctions) {

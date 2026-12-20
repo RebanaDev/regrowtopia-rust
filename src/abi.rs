@@ -251,6 +251,43 @@ pub extern "C" fn geom_tile_render_anchor(
     }
 }
 
+/// WAT `2111`: tulis dua f32 ke area `geom_rect_record_buffer` dari rekaman ringkas 46 byte.
+/// Tata letak: dasar (0), offset (8), batas (16), faktor geser X (32), skala Y (36),
+/// ID jangkar i32 (40), mode u8 (44, jangkar jika tepat 1), cermin u8 (45, jika bukan nol).
+/// Berikan flag item layout (nol jika tidak ada) serta offset katalog untuk ID jangkar
+/// (`active` bukan nol jika offset aktif).
+/// Rekaman dibaca sebelum penulisan, sehingga keluaran boleh menimpanya.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_tile_render_position(
+    out: usize,
+    record: usize,
+    layout_item_flags: u32,
+    active: i32,
+    dx: i32,
+    dy: i32,
+) {
+    let out = rect_record_ptr(out, 8).cast::<[f32; 2]>();
+    let record = rect_record_ptr(record, 46).cast::<u8>();
+    // SAFETY: Semua rentang terperiksa dan area kerja terinisialisasi.
+    unsafe {
+        let anchor = (record.add(44).read() == 1).then(|| crate::geom::TileRenderAnchor {
+            bounds: record.add(16).cast::<[f32; 4]>().read_unaligned(),
+            horizontal_shift: record.add(32).cast::<f32>().read_unaligned(),
+            flipped: record.add(45).read() != 0,
+            item: record.add(40).cast::<i32>().read_unaligned(),
+            metadata_offset: (active != 0).then_some([dx, dy]),
+        });
+        let result = crate::geom::tile_render_position(
+            record.cast::<[f32; 2]>().read_unaligned(),
+            record.add(8).cast::<[f32; 2]>().read_unaligned(),
+            record.add(36).cast::<f32>().read_unaligned(),
+            anchor,
+            layout_item_flags as u8,
+        );
+        out.write_unaligned(result);
+    }
+}
+
 /// WAT `1099`: isi rekaman tile; kedua alamat memakai `geom_rect_record_buffer`.
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_tile_set_grid_bounds(tile: usize, x: i32, y: i32, grid: usize) {

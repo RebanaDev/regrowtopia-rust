@@ -135,6 +135,44 @@ pub fn tile_render_anchor(
     tile_adjust_render_anchor([x, y], item, flipped, metadata_offset)
 }
 
+/// Masukan jangkar opsional untuk posisi render tile.
+#[derive(Clone, Copy)]
+pub struct TileRenderAnchor {
+    pub bounds: [f32; 4],
+    pub horizontal_shift: f32,
+    pub flipped: bool,
+    pub item: i32,
+    pub metadata_offset: Option<[i32; 2]>,
+}
+
+/// WAT `2111`: gunakan posisi dasar plus offset atau gantikan dengan jangkar.
+/// Koreksi tinggi berlaku pada kedua jalur jika bit katalog 0x08 aktif.
+#[must_use]
+pub fn tile_render_position(
+    [base_x, base_y]: [f32; 2],
+    [offset_x, offset_y]: [f32; 2],
+    vertical_scale: f32,
+    anchor: Option<TileRenderAnchor>,
+    layout_item_flags: u8,
+) -> [f32; 2] {
+    let [x, y] = match anchor {
+        Some(anchor) => tile_render_anchor(
+            anchor.bounds,
+            anchor.horizontal_shift,
+            anchor.flipped,
+            anchor.item,
+            anchor.metadata_offset,
+        ),
+        None => [offset_x + base_x, offset_y + base_y],
+    };
+    let y = if layout_item_flags & 0x08 != 0 {
+        vertical_scale * -32.0 + y
+    } else {
+        y
+    };
+    [x, y]
+}
+
 /// Fungsi WASM asli `846`: normalkan vektor `(x, y)` di tempat.
 ///
 /// Kedua komponen dibaca sebelum ada penulisan. Panjang nol (termasuk `-0.0`)
@@ -664,6 +702,27 @@ mod tests {
         assert_eq!(
             tile_render_anchor(bounds, 1.25, true, 12058, Some([99, 99])),
             [23.5, 49.0]
+        );
+    }
+
+    #[test]
+    fn tile_render_position_corrects_height_on_both_paths() {
+        let anchor = TileRenderAnchor {
+            bounds: [-31.5, 33.25, -0.5, 47.0],
+            horizontal_shift: 1.25,
+            flipped: true,
+            item: 42,
+            metadata_offset: Some([3, -4]),
+        };
+        let position =
+            |anchor, flags| tile_render_position([8.0, 19.0], [2.0, -3.0], 0.25, anchor, flags);
+        assert_eq!(position(None, 0x04), [10.0, 16.0]);
+        assert_eq!(position(None, 0x0c), [10.0, 8.0]);
+        assert_eq!(position(Some(anchor), 0x04), [14.5, 42.0]);
+        assert_eq!(position(Some(anchor), 0x0c), [14.5, 34.0]);
+        assert_eq!(
+            tile_render_position([-0.0; 2], [-0.0; 2], f32::INFINITY, None, 0).map(f32::to_bits),
+            [0x8000_0000; 2]
         );
     }
 
