@@ -113,7 +113,8 @@ pub extern "C" fn geom_sprite_atlas_quad_buffer() -> usize {
 }
 
 /// Tulis 64 byte berisi empat simpul `[x, y, u, v]` untuk jalur atlas umum
-/// tanpa rotasi. Flag bit 0 membalik U, bit 1 membalik V.
+/// tanpa rotasi dan tanpa penjajaran ke kisi layar. Flag bit 0 membalik U,
+/// bit 1 membalik V.
 /// Kembalikan 1 jika ditulis, atau 0 tanpa menulis jika geometri dilewati.
 /// Alamat keluaran di luar area kerja memicu trap, termasuk saat hasil kosong.
 #[unsafe(no_mangle)]
@@ -135,19 +136,95 @@ pub extern "C" fn geom_sprite_atlas_unrotated_quad(
     texture_height: i32,
     anchor: i32,
 ) -> u32 {
-    let out = rect_buffer_ptr(&raw mut SPRITE_QUAD_BUFFER, out, 64).cast::<[[f32; 4]; 4]>();
-    let sprite = crate::sprite::AtlasSprite {
-        position: [x, y],
-        scale: [scale_x, scale_y],
-        cell_size: [cell_width, cell_height],
-        cell: [column, row],
+    write_sprite_quad(
+        out,
+        sprite_input(
+            [x, y],
+            [scale_x, scale_y],
+            [cell_width, cell_height],
+            [column, row],
+            [inset, anchor],
+            flips,
+            [[image_width, image_height], [texture_width, texture_height]],
+        ),
+        None,
+    )
+}
+
+/// Seperti `geom_sprite_atlas_unrotated_quad`, tetapi penjajaran WAT 1217
+/// selalu aktif. Empat argumen tambahan adalah pembilang X/Y dan penyebut X/Y
+/// WAT 1245; pasangan nonpositif memakai faktor 1 pada sumbu terkait.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_sprite_atlas_unrotated_snapped_quad(
+    out: usize,
+    x: f32,
+    y: f32,
+    scale_x: f32,
+    scale_y: f32,
+    cell_width: f32,
+    cell_height: f32,
+    column: i32,
+    row: i32,
+    inset: i32,
+    flips: u32,
+    image_width: i32,
+    image_height: i32,
+    texture_width: i32,
+    texture_height: i32,
+    anchor: i32,
+    pixels_x: i32,
+    pixels_y: i32,
+    units_x: i32,
+    units_y: i32,
+) -> u32 {
+    write_sprite_quad(
+        out,
+        sprite_input(
+            [x, y],
+            [scale_x, scale_y],
+            [cell_width, cell_height],
+            [column, row],
+            [inset, anchor],
+            flips,
+            [[image_width, image_height], [texture_width, texture_height]],
+        ),
+        Some([[pixels_x, pixels_y], [units_x, units_y]]),
+    )
+}
+
+fn sprite_input(
+    position: [f32; 2],
+    scale: [f32; 2],
+    cell_size: [f32; 2],
+    cell: [i32; 2],
+    [inset, anchor]: [i32; 2],
+    flips: u32,
+    [image_size, texture_size]: [[i32; 2]; 2],
+) -> crate::sprite::AtlasSprite {
+    crate::sprite::AtlasSprite {
+        position,
+        scale,
+        cell_size,
+        cell,
         inset,
         flip: [flips & 1 != 0, flips & 2 != 0],
-        image_size: [image_width, image_height],
-        texture_size: [texture_width, texture_height],
+        image_size,
+        texture_size,
         anchor,
+    }
+}
+
+fn write_sprite_quad(
+    out: usize,
+    sprite: crate::sprite::AtlasSprite,
+    grid: Option<[[i32; 2]; 2]>,
+) -> u32 {
+    let out = rect_buffer_ptr(&raw mut SPRITE_QUAD_BUFFER, out, 64).cast::<[[f32; 4]; 4]>();
+    let quad = match grid {
+        Some([pixels, units]) => sprite.unrotated_snapped_quad(pixels, units),
+        None => sprite.unrotated_quad(),
     };
-    let Some(quad) = sprite.unrotated_quad() else {
+    let Some(quad) = quad else {
         return 0;
     };
     // SAFETY: Rentang 64 byte sudah diperiksa; alamat tidak harus sejajar.
