@@ -133,6 +133,53 @@ pub extern "C" fn geom_rect_translate_scalars(rect: usize, dx: f32, dy: f32) {
     unsafe { rect_translate_scalars(rect, dx, dy) }
 }
 
+/// WAT 410: point and transform inputs are scalar; `out` is an unaligned
+/// two-float result in the workspace returned by `geom_rect_translate_buffer`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_point_transform_forward(
+    out: usize,
+    x: f32,
+    y: f32,
+    ox: f32,
+    oy: f32,
+    sx: f32,
+    sy: f32,
+    dx: f32,
+    dy: f32,
+) {
+    let out = rect_workspace_ptr(out, 8).cast::<[f32; 2]>();
+    let transform = crate::geom::PointTransform2d {
+        origin: [ox, oy],
+        scale: [sx, sy],
+        offset: [dx, dy],
+    };
+    // SAFETY: The checked workspace range holds two possibly unaligned floats.
+    unsafe { out.write_unaligned(transform.forward([x, y])) }
+}
+
+/// WAT 871: same scalar-input and workspace-output ABI as the forward transform.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_point_transform_inverse(
+    out: usize,
+    x: f32,
+    y: f32,
+    ox: f32,
+    oy: f32,
+    sx: f32,
+    sy: f32,
+    dx: f32,
+    dy: f32,
+) {
+    let out = rect_workspace_ptr(out, 8).cast::<[f32; 2]>();
+    let transform = crate::geom::PointTransform2d {
+        origin: [ox, oy],
+        scale: [sx, sy],
+        offset: [dx, dy],
+    };
+    // SAFETY: The checked workspace range holds two possibly unaligned floats.
+    unsafe { out.write_unaligned(transform.inverse([x, y])) }
+}
+
 /// Normalkan vektor `(x, y)` di tempat; memakai area kerja persegi panjang.
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_vec2_normalize(vec: usize) {

@@ -15,6 +15,35 @@ pub fn vec2_distance(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     vec2_length(ax - bx, ay - by)
 }
 
+/// Axis-aligned point transform used by WAT 410 and 871.
+#[derive(Clone, Copy, Debug)]
+pub struct PointTransform2d {
+    pub origin: [f32; 2],
+    pub scale: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+impl PointTransform2d {
+    /// WAT 410: subtract the origin, add the offset, then scale each axis.
+    #[must_use]
+    pub fn forward(self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let [ox, oy] = self.origin;
+        let [sx, sy] = self.scale;
+        let [dx, dy] = self.offset;
+        [sx * (dx + (x - ox)), ((y - oy) + dy) * sy]
+    }
+
+    /// WAT 871: multiply by the rounded reciprocal before adding the origin
+    /// and subtracting the offset. A zero scale follows IEEE 754 arithmetic.
+    #[must_use]
+    pub fn inverse(self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let [ox, oy] = self.origin;
+        let [sx, sy] = self.scale;
+        let [dx, dy] = self.offset;
+        [(ox + x * (1.0 / sx)) - dx, (((1.0 / sy) * y) + oy) - dy]
+    }
+}
+
 /// Fungsi WASM asli `846`: normalkan vektor `(x, y)` di tempat.
 ///
 /// Kedua komponen dibaca sebelum ada penulisan. Panjang nol (termasuk `-0.0`)
@@ -533,6 +562,31 @@ pub fn acosf(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn point_transform_round_trips_negative_scale_and_offsets() {
+        let transform = PointTransform2d {
+            origin: [2.0, 3.0],
+            scale: [2.0, -4.0],
+            offset: [1.0, -2.0],
+        };
+        assert_eq!(transform.forward([10.0, 9.0]), [18.0, -16.0]);
+        assert_eq!(transform.inverse([18.0, -16.0]), [10.0, 9.0]);
+    }
+
+    #[test]
+    fn point_transform_inverse_multiplies_by_rounded_reciprocal() {
+        let transform = PointTransform2d {
+            origin: [0.0; 2],
+            scale: [3.0, -0.0],
+            offset: [0.0; 2],
+        };
+        assert_eq!(
+            transform.inverse([7.0, 1.0]),
+            [2.333_333_5, f32::NEG_INFINITY]
+        );
+        assert!(transform.inverse([7.0, 0.0])[1].is_nan());
+    }
 
     #[test]
     fn coordinate_quantization_truncates_before_normalization() {

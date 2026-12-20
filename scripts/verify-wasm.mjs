@@ -39,7 +39,13 @@ const quantizationFunctions = [
   [4047, "geom_quantize_y_1024", 449524, 1024],
 ];
 
+const pointTransformFunctions = [
+  [410, "geom_point_transform_forward", [10, 9, 2, 3, 2, -4, 1, -2], [18, -16]],
+  [871, "geom_point_transform_inverse", [18, -16, 2, 3, 2, -4, 1, -2], [10, 9]],
+];
+
 const expected = [
+  ...pointTransformFunctions.map(([, name]) => name),
   ...quantizationFunctions.map(([, name]) => name),
   "geom_rect_record_buffer",
   ...rectRecordCases.map(({ name }) => name),
@@ -120,6 +126,22 @@ const setFloats = (offset, values) => {
 };
 const rectAt = (offset) => [0, 4, 8, 12].map((i) => translationMemory.getFloat32(offset + i, true));
 
+const rectBytes = new Uint8Array(wasmExports.memory.buffer, translationBase, 32);
+for (const [, name, args, expected] of pointTransformFunctions) {
+  for (const dst of [0, 1, 24]) {
+    rectBytes.fill(0xa5);
+    wasmExports[name](translationBase + dst, ...args);
+    assert.deepEqual([0, 4].map((i) => translationMemory.getFloat32(dst + i, true)), expected, name);
+    assert.ok(rectBytes.subarray(0, dst).every((byte) => byte === 0xa5), name);
+    assert.ok(rectBytes.subarray(dst + 8).every((byte) => byte === 0xa5), name);
+  }
+  const before = rectBytes.slice();
+  for (const dst of [-1, 25, 32]) {
+    assert.throws(() => wasmExports[name](translationBase + dst, ...args), WebAssembly.RuntimeError, name);
+  }
+  assert.deepEqual(rectBytes, before, `${name}: invalid output changed the workspace`);
+}
+
 // Alamat tidak sejajar dan delta terpisah.
 setFloats(1, [1, 2, 7, 8]);
 setFloats(21, [3, -2]);
@@ -172,7 +194,6 @@ const rectCases = [
     ],
   },
 ];
-const rectBytes = new Uint8Array(wasmExports.memory.buffer, translationBase, 32);
 for (const { name, sizes: [dstSize, srcSize], cases } of rectCases) {
   const run = (dst, src) => wasmExports[name](translationBase + dst, translationBase + src);
   for (const [dst, src, inputs, expected] of cases) {
@@ -381,6 +402,7 @@ if (process.argv[2] === "--original-wat") {
     return `(func $f${id}${name ? ` (export "${name}")` : ""}${body}`;
   };
   const functions = [
+    ...pointTransformFunctions.map(([id, name]) => fn(id, name)),
     ...quantizationFunctions.map(([id, name]) => fn(id, name)),
     ...layoutFunctions.map(([id, name]) => fn(id, name)),
     ...matrixFunctions.map(([id, name]) => fn(id, name)),
@@ -458,6 +480,67 @@ if (process.argv[2] === "--original-wat") {
     scratch.setFloat32(0, value, true);
     return scratch.getUint32(0, true);
   };
+  const refPointTransform = new DataView(original.memory.buffer);
+  for (const [id, name, args] of pointTransformFunctions) {
+    let exact = 0;
+    let nan = 0;
+    const compare = (dst, values) => {
+      // Original ABI: (out, record, point). The Rust ABI takes scalar inputs.
+      const record = 33;
+      const point = 73;
+      const [x, y, ...fields] = values;
+      refPointTransform.setFloat32(point, x, true);
+      refPointTransform.setFloat32(point + 4, y, true);
+      [4, 8, 20, 24, 28, 32].forEach((offset, i) => {
+        refPointTransform.setFloat32(record + offset, fields[i], true);
+      });
+      rectBytes.fill(0xa5);
+      originalBytes.set(rectBytes);
+      original[name](dst, record, point);
+      wasmExports[name](translationBase + dst, ...values);
+      const context = `WAT ${id}: dst=${dst}, inputs=${values.map(toBits).map((bits) => bits.toString(16))}`;
+      let sameBits = true;
+      for (const offset of [dst, dst + 4]) {
+        const actual = translationMemory.getUint32(offset, true);
+        const expected = refPointTransform.getUint32(offset, true);
+        if (actual === expected) continue;
+        assert.ok(Number.isNaN(fromBits(actual)) && Number.isNaN(fromBits(expected)), context);
+        refPointTransform.setUint32(offset, actual, true);
+        sameBits = false;
+      }
+      assert.deepEqual(rectBytes, originalBytes, context);
+      if (sameBits) exact += 1;
+      else nan += 1;
+    };
+    const lastDst = rectBytes.length - 8;
+    // Exercise every destination alignment with a normal transform, a reciprocal
+    // rounding discriminator (7 * (1/3) vs. 7 / 3), and signed zero scales.
+    for (let dst = 0; dst <= lastDst; dst += 1) {
+      compare(dst, args);
+      compare(dst, [7, -7, 0, 0, 3, 3, 0, 0]);
+      compare(dst, [0, 1, 0, 0, 0, -0, 0, 0]);
+    }
+    const edges = [0, -0, 1, -1, fromBits(1), fromBits(0x80000001),
+      fromBits(0x00800000), fromBits(0x80800000), fromBits(0x7f7fffff),
+      fromBits(0xff7fffff), Infinity, -Infinity, fromBits(0x7fc12345), fromBits(0xff812345)];
+    for (let field = 0; field < args.length; field += 1) {
+      for (const edge of edges) {
+        const values = args.slice();
+        values[field] = edge;
+        compare(1, values);
+      }
+    }
+    let seed = 0x6d2b79f5;
+    const nextFloat = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      return fromBits(seed);
+    };
+    for (let i = 0; i < 512; i += 1) {
+      compare(i % (lastDst + 1), Array.from({ length: args.length }, nextFloat));
+    }
+    console.log(`OK: WAT ${id} (${name}), ${exact + nan} cases: ${exact} byte-identical, ${nan} differ only in NaN representation.`);
+  }
+
   const quantizationMemory = new DataView(original.memory.buffer);
   const quantizationEdgeBits = [
     0, 0x80000000, 1, 0x80000001, 0x3f3fffff, 0x3f400000,
