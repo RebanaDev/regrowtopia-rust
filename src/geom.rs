@@ -44,6 +44,25 @@ impl PointTransform2d {
     }
 }
 
+/// WASM `4736` (sudut awal) dan `4738` (pusat): ubah indeks kisi byte
+/// pada offset 6 dan 7 menjadi koordinat piksel untuk sel berukuran 32×32.
+///
+/// # Safety
+/// `out` harus valid untuk 8 byte tulis dan `tile` untuk 8 byte baca,
+/// dengan byte 6 dan 7 terinisialisasi. Rentang boleh tidak sejajar dan
+/// bertumpang tindih, tetapi tidak boleh diakses bersamaan dari thread lain.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn tile_to_pixels<const CENTER: bool>(out: *mut f32, tile: *const u8) {
+    // SAFETY: Semua offset valid. Simpan x sebelum membaca indeks y, seperti WAT.
+    unsafe {
+        for axis in 0..2 {
+            let pixels = f32::from(tile.add(6 + axis).read()) * 32.0;
+            let pixels = if CENTER { pixels + 16.0 } else { pixels };
+            out.add(axis).write_unaligned(pixels);
+        }
+    }
+}
+
 /// Fungsi WASM asli `846`: normalkan vektor `(x, y)` di tempat.
 ///
 /// Kedua komponen dibaca sebelum ada penulisan. Panjang nol (termasuk `-0.0`)
@@ -562,6 +581,34 @@ pub fn acosf(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_pixels_use_unsigned_indices_and_half_cell_offset() {
+        let tile = [0, 0, 0, 0, 0, 0, 0, 255];
+        let mut out = [0.0; 2];
+        // SAFETY: Kedua array berukuran 8 byte dan tidak bertumpang tindih.
+        unsafe { tile_to_pixels::<false>(out.as_mut_ptr(), tile.as_ptr()) };
+        assert_eq!(out.map(f32::to_bits), [0, 8160.0_f32.to_bits()]);
+        // SAFETY: Rentang sama dengan panggilan sebelumnya.
+        unsafe { tile_to_pixels::<true>(out.as_mut_ptr(), tile.as_ptr()) };
+        assert_eq!(out, [16.0, 8176.0]);
+    }
+
+    #[test]
+    fn tile_pixels_read_y_after_aliased_x_store() {
+        let mut bytes = [0_u8; 13];
+        bytes[6] = 255;
+        bytes[7] = 1;
+        let tile = bytes.as_mut_ptr();
+        // SAFETY: Keluaran byte 5–12 dan masukan byte 0–7 valid.
+        let out = unsafe { tile.add(5).cast::<f32>() };
+        // SAFETY: Aliasing dan alamat tidak sejajar didukung oleh helper.
+        unsafe { tile_to_pixels::<true>(out, tile) };
+        let stored_x = 8176.0_f32;
+        let reloaded_y = f32::from(stored_x.to_ne_bytes()[2]);
+        assert_eq!(bytes[5..9], stored_x.to_ne_bytes());
+        assert_eq!(bytes[9..13], (reloaded_y * 32.0 + 16.0).to_ne_bytes());
+    }
 
     #[test]
     fn point_transform_round_trips_negative_scale_and_offsets() {
