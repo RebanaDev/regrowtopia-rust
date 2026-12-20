@@ -50,6 +50,8 @@ const tileFunctions = [
 ];
 
 const [spriteAtlasId, spriteAtlasName] = [455, "geom_sprite_atlas_uv_pixels"];
+const spriteQuadName = "geom_sprite_atlas_unrotated_quad";
+const spriteQuadBufferName = "geom_sprite_atlas_quad_buffer";
 const [tileBoundsId, tileBoundsName] = [1099, "geom_tile_set_grid_bounds"];
 const [tileAnchorId, tileAnchorName] = [1725, "geom_tile_render_anchor"];
 const [tileAdjustId, tileAdjustName] = [3239, "geom_tile_adjust_render_anchor"];
@@ -63,6 +65,8 @@ const tileRenderFields = [56, 60, 88, 92, 72, 76, 80, 84, 304, 308];
 
 const expected = [
   spriteAtlasName,
+  spriteQuadBufferName,
+  spriteQuadName,
   tileBoundsName,
   tileAnchorName,
   tileAdjustName,
@@ -176,6 +180,39 @@ const rectBytes = new Uint8Array(wasmExports.memory.buffer, translationBase, 32)
     assert.deepEqual(rectBytes, before, spriteAtlasName);
   }
   console.log(`OK: ${spriteAtlasName}, 4 kasus keluaran dan 3 trap ABI.`);
+}
+
+const spriteQuadBase = wasmExports[spriteQuadBufferName]();
+const spriteQuadBytes = new Uint8Array(wasmExports.memory.buffer, spriteQuadBase, 80);
+const spriteQuadArgs = [100, 60, 2, 0.5, 32, 16, 2, 3, 1, 1, 128, 64, 256, 128, 1];
+const runSpriteQuad = (dst, args) => wasmExports[spriteQuadName](spriteQuadBase + dst, ...args);
+{
+  const fixtures = [
+    [1, spriteQuadArgs, [68, 56, 132, 64], [95 / 256, 79 / 128, 65 / 256, 65 / 128]],
+    [16, [10, 20, -1, 0, 4, 6, -1, 2, 1, 2, 12, 24, 16, 32, 0],
+      [10, 20, 6, 20], [-3 / 16, 15 / 32, -1 / 16, 19 / 32]],
+  ];
+  for (const [dst, args, [left, top, right, bottom], [u0, v0, u1, v1]] of fixtures) {
+    spriteQuadBytes.fill(0xa5);
+    const bytes = spriteQuadBytes.slice();
+    const view = new DataView(bytes.buffer);
+    [left, top, u0, v0, right, top, u1, v0, right, bottom, u1, v1, left, bottom, u0, v1]
+      .forEach((value, i) => view.setFloat32(dst + i * 4, value, true));
+    assert.equal(runSpriteQuad(dst, args), 1);
+    assert.deepEqual(spriteQuadBytes, bytes, spriteQuadName);
+  }
+  const before = spriteQuadBytes.slice();
+  for (const changes of [[[2, -0], [3, 0]], [[14, 9]], [[14, -1]], [[10, 0]], [[13, -1]]]) {
+    const args = spriteQuadArgs.slice();
+    for (const [index, value] of changes) args[index] = value;
+    assert.equal(runSpriteQuad(1, args), 0);
+    assert.deepEqual(spriteQuadBytes, before, spriteQuadName);
+  }
+  for (const dst of [-1, 17, 80]) {
+    assert.throws(() => runSpriteQuad(dst, spriteQuadArgs), WebAssembly.RuntimeError, spriteQuadName);
+    assert.deepEqual(spriteQuadBytes, before, spriteQuadName);
+  }
+  console.log(`OK: ${spriteQuadName}, ${fixtures.length} fixture quad, 5 tanpa penulisan, dan 3 trap ABI.`);
 }
 for (const [, name, args, expected] of pointTransformFunctions) {
   for (const dst of [0, 1, 24]) {
@@ -678,8 +715,55 @@ if (process.argv[2] === "--original-wat") {
     local.get 0 local.get 1 f32.store offset=96
     local.get 0 local.get 2 f32.store offset=100
     ${atlasBlock[0]})`;
+  const slice = (body, pattern, label) => {
+    const match = pattern.exec(body);
+    assert.ok(match, `irisan WAT ${label} tidak ditemukan`);
+    return match[0];
+  };
+  // Sambungkan irisan jalur langsung 455 ke irisan simpul 1217. Diagnostik
+  // jangkar tak dikenal diganti trap; jalur cepat dan dispatch lain tidak dimuat.
+  const sprite455 = fn(spriteAtlasId);
+  const quadBlock = slice(sprite455,
+    /local\.get 14\s+i32\.const 112\s+i32\.add\s+local\.tee 12[\s\S]*?call 1217\s+br 1 \(;@1;\)\s+end/,
+    "455: atlas → batch").replace(
+    /global\.get 10\s+local\.tee 3[\s\S]*?call 365\s+unreachable/, "unreachable",
+  ).replace("call 1217", "call $quadBatch");
+  const batch1217 = fn(1217);
+  const zeroRotation = slice(batch1217,
+    /local\.get 2\s+f32\.load offset=8\s+local\.set 14[\s\S]*?local\.get 19\s+br 1 \(;@2;\)/,
+    "1217: rotasi nol");
+  const xyStores = slice(batch1217,
+    /local\.set 18\s+local\.get 7\s+local\.get 17\s+f32\.store offset=64[\s\S]*?local\.get 18\s+f32\.store\b(?! offset)/,
+    "1217: posisi simpul");
+  const uvStores = slice(batch1217,
+    /local\.get 3\s+f32\.load offset=4\s+local\.set 17[\s\S]*?f32\.store offset=12(?=\s+local\.get 11\s+i32\.load offset=20)/,
+    "1217: UV simpul");
+  const spriteQuadReference = `(func (export "${spriteQuadName}")
+    (param i32 f32 f32 i32 i32 i32 i32 i32 f32 i32 i32 i32 i32 i32)
+    (local i32 i32 f32 f32 f32 f32 f32 f32)
+    i32.const 2048 local.set 14
+    block
+      local.get 5 f32.load local.tee 16 f32.const 0 f32.eq
+      local.get 5 f32.load offset=4 local.tee 17 f32.const 0 f32.eq
+      i32.and br_if 0
+      local.get 12 local.set 15
+      ${quadBlock}
+      unreachable
+    end)
+  (func $quadBatch (param i32 i32 i32 i32 i32 f32 i32)
+    (local i32 i32 i32 i32 i32 i32 i32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f64)
+    local.get 0 local.set 7
+    local.get 2 f32.load offset=4 local.set 15
+    local.get 2 f32.load offset=12 local.set 17
+    ${zeroRotation}
+      end
+      unreachable
+    end
+    ${xyStores}
+    ${uvStores})`;
   const functions = [
     spriteAtlasReference,
+    spriteQuadReference,
     fn(tileBoundsId, tileBoundsName),
     fn(tileAnchorId, tileAnchorName), fn(tileAdjustId, tileAdjustName),
     fn(tilePositionId, tilePositionName),
@@ -772,6 +856,79 @@ if (process.argv[2] === "--original-wat") {
       }
     }
     console.log(`OK: WAT ${spriteAtlasId} (${spriteAtlasName}), ${exact + nan} kasus: ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
+  }
+
+  {
+    // Muat rekaman grafis sintetis, lalu buang empat byte warna per simpul
+    // dari stride batch 20 byte. Bidang warna harus tetap tidak disentuh.
+    const image = 1024;
+    const scale = 1200;
+    const pivot = 1208;
+    const batch = 4096;
+    const view = new DataView(original.memory.buffer);
+    const batchBytes = new Uint8Array(original.memory.buffer, batch, 80);
+    const profiles = [
+      spriteQuadArgs,
+      [10, 20, -1, 0, 4, 6, -1, 2, 1, 0, 12, 24, 16, 32],
+      [-2.3, 17.25, 0.1, 2.7, 3.25, 7.1, 3, -3, -2, 0, 117, 61, 173, 89],
+      [2 ** 24, -(2 ** 24), 3.125, -2, 0.5, 1, 16_777_217, -3, 1, 0, 31, 7, 63, 17],
+      [-0, -0, 1, 1, -(2 ** -149), 2 ** -149, 0, 0, 0, 0, 1, 5, 3, 7],
+      [1, 2, 1, -0.5, 5, 2, 0x7fffffff, -0x80000000, -0x80000000, 0, 3, 11, 2, 19],
+      [Infinity, 0, 1, NaN, NaN, 16, 2, 3, 0, 0, 33, 15, 63, 31],
+      [0, -0, -0, 0, 32, 16, 2, 3, 1, 0, 128, 64, 256, 128],
+    ];
+    let exact = 0;
+    let nan = 0;
+    let skipped = 0;
+    for (const [p, profile] of profiles.entries()) {
+      const [x, y, sx, sy, w, h, col, row, inset, , iw, ih, tw, th] = profile;
+      view.setFloat32(scale, sx, true);
+      view.setFloat32(scale + 4, sy, true);
+      view.setFloat32(image + 96, w, true);
+      view.setFloat32(image + 100, h, true);
+      [tw, th, iw, ih].forEach((value, i) => view.setInt32(image + 24 + i * 4, value, true));
+      for (let anchor = 0; anchor <= 8; anchor += 1) {
+        for (const flips of [0, 1, 2, 3]) {
+          for (const dst of [0, 1, 16]) {
+            const context = `WAT 455 → 1217: profil=${p}, jangkar=${anchor}, flip=${flips}, dst=${dst}`;
+            batchBytes.fill(0xa5);
+            spriteQuadBytes.fill(0xa5);
+            const expected = spriteQuadBytes.slice();
+            original[spriteQuadName](image, x, y, col, row, scale, anchor, 255, 0, pivot,
+              flips & 1, flips & 2, batch, inset);
+            const wrote = sx !== 0 || sy !== 0;
+            assert.equal(runSpriteQuad(dst, [...profile.slice(0, 9), flips, iw, ih, tw, th, anchor]),
+              Number(wrote), context);
+            if (!wrote) {
+              assert.ok(batchBytes.every((value) => value === 0xa5), context);
+              assert.deepEqual(spriteQuadBytes, expected, context);
+              skipped += 1;
+              continue;
+            }
+            for (let vertex = 0; vertex < 4; vertex += 1) {
+              const start = vertex * 20;
+              expected.set(batchBytes.subarray(start, start + 16), dst + vertex * 16);
+              assert.ok(batchBytes.subarray(start + 16, start + 20).every((value) => value === 0xa5), context);
+            }
+            if (spriteQuadBytes.every((value, i) => value === expected[i])) {
+              exact += 1;
+              continue;
+            }
+            const expectedView = new DataView(expected.buffer);
+            const actualView = new DataView(spriteQuadBytes.buffer, spriteQuadBytes.byteOffset, 80);
+            for (let i = dst; i < dst + 64; i += 4) {
+              if (Number.isNaN(expectedView.getFloat32(i, true))) {
+                assert.ok(Number.isNaN(actualView.getFloat32(i, true)), context);
+                expected.set(spriteQuadBytes.subarray(i, i + 4), i);
+              }
+            }
+            assert.deepEqual(spriteQuadBytes, expected, context);
+            nan += 1;
+          }
+        }
+      }
+    }
+    console.log(`OK: WAT 455 → 1217 (${spriteQuadName}), ${exact + nan + skipped} kasus: ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN, ${skipped} tanpa penulisan.`);
   }
 
   for (const [id, name] of tileFunctions) {
