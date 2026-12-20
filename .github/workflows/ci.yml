@@ -3,7 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -46,3 +50,31 @@ jobs:
 
       - name: Verifikasi modul WASM
         run: node scripts/verify-wasm.mjs
+
+      - name: Simpan WASM hasil build
+        uses: actions/upload-artifact@v4
+        with:
+          name: regrowtopia-wasm
+          path: target/wasm32-unknown-unknown/release/regrowtopia_rust.wasm
+          if-no-files-found: error
+
+  release:
+    name: Publikasikan WASM di GitHub Releases
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Ambil WASM yang sudah diuji
+        uses: actions/download-artifact@v4
+        with:
+          name: regrowtopia-wasm
+
+      - name: Terbitkan rilis berversi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" regrowtopia_rust.wasm \
+            --verify-tag --generate-notes

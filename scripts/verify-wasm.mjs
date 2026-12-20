@@ -14,6 +14,8 @@ const expected = [
   "geom_vec2_distance",
   "geom_rect_overlaps",
   "geom_signed_to_unit",
+  "geom_sin_kernel",
+  "geom_cos_kernel",
   "lua_script_count",
   "lua_script_ptr",
   "lua_script_len",
@@ -59,7 +61,13 @@ assert.equal(wasmExports.geom_vec2_distance(1, 2, 4, 6), 5);
 assert.equal(wasmExports.geom_rect_overlaps(0, 0, 10, 10, 1, 1, 9, 9), 1);
 assert.equal(wasmExports.geom_rect_overlaps(0, 0, 10, 10, 10, 1, 11, 9), 0);
 
-const PHASE_TURN = 0;
+assert.equal(wasmExports.geom_signed_to_unit(-1), 0);
+assert.equal(wasmExports.geom_signed_to_unit(1), 1);
+assert.equal(wasmExports.geom_sin_kernel(0.5), Math.fround(Math.sin(0.5)));
+assert.equal(wasmExports.geom_cos_kernel(0.5), Math.fround(Math.cos(0.5)));
+assert.equal(wasmExports.geom_sin_kernel(-0.5), -wasmExports.geom_sin_kernel(0.5));
+assert.equal(wasmExports.geom_cos_kernel(-0.5), wasmExports.geom_cos_kernel(0.5));
+
 const PHASE_DRAWN = 1;
 const PHASE_CHOOSE_START = 2;
 const PHASE_CHALLENGE = 3;

@@ -1,7 +1,7 @@
-//! Fungsi geometri 2D yang dipindahkan dari WebAssembly asli.
+//! Primitif geometri 2D dan trigonometri dari WebAssembly asli.
 //!
-//! Urutan operasi `f32` sengaja dipertahankan agar hasil bit-nya sama dengan
-//! fungsi asal. Jangan ganti rumus dengan `hypot` atau `mul_add`.
+//! Pertahankan urutan operasi dan presisi aslinya; jangan ganti dengan
+//! `hypot` atau `mul_add`.
 
 /// Fungsi WASM asli `5946`: panjang vektor `(x, y)`.
 #[must_use]
@@ -34,6 +34,30 @@ pub fn rect_overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
 #[must_use]
 pub fn signed_to_unit(x: f32) -> f32 {
     (x + 1.0) * 0.5
+}
+
+/// Fungsi WASM asli `820`: kernel sinus tanpa reduksi sudut.
+#[must_use]
+pub fn sin_kernel(x: f64) -> f32 {
+    let z = x * x;
+    let w = x * z;
+    let high = (w * (z * z))
+        * (z * f64::from_bits(0x3ec6_cd87_8c3b_46a7) + f64::from_bits(0xbf2a_00f9_e2ca_e774));
+    let low =
+        w * (z * f64::from_bits(0x3f81_1110_896e_fbb2) + f64::from_bits(0xbfc5_5555_54cb_ac77)) + x;
+    (high + low) as f32
+}
+
+/// Fungsi WASM asli `822`: kernel kosinus tanpa reduksi sudut.
+#[must_use]
+pub fn cos_kernel(x: f64) -> f32 {
+    let z = x * x;
+    let t = z * z;
+    let high = (z * t)
+        * (z * f64::from_bits(0x3ef9_9342_e0ee_5069) + f64::from_bits(0xbf56_c087_e80f_1e27));
+    let low = t * f64::from_bits(0x3fa5_5553_e105_3a42)
+        + (z * f64::from_bits(0xbfdf_ffff_fd0c_5e81) + 1.0);
+    (high + low) as f32
 }
 
 #[cfg(test)]
