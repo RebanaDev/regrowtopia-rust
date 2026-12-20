@@ -55,6 +55,9 @@ const [tileAdjustId, tileAdjustName] = [3239, "geom_tile_adjust_render_anchor"];
 const [tilePositionId, tilePositionName] = [2111, "geom_tile_render_position"];
 const tileRenderRecordName = "geom_tile_render_position_from_record";
 const tileRenderBufferName = "geom_tile_render_buffer";
+const tileCatalogPositionName = "geom_tile_render_position_from_catalog";
+const tileCatalogBufferName = "geom_tile_render_catalog_buffer";
+const tileCatalogCapacityName = "geom_tile_render_catalog_capacity";
 const tileRenderFields = [56, 60, 88, 92, 72, 76, 80, 84, 304, 308];
 
 const expected = [
@@ -64,6 +67,9 @@ const expected = [
   tilePositionName,
   tileRenderRecordName,
   tileRenderBufferName,
+  tileCatalogPositionName,
+  tileCatalogBufferName,
+  tileCatalogCapacityName,
   ...tileFunctions.map(([, name]) => name),
   ...pointTransformFunctions.map(([, name]) => name),
   ...quantizationFunctions.map(([, name]) => name),
@@ -385,6 +391,62 @@ const writeTileRenderRecord = (src, item, mode, flip) => {
       WebAssembly.RuntimeError, tileRenderRecordName);
     assert.deepEqual(tileRenderBytes, before, tileRenderRecordName);
   }
+}
+
+const tileCatalogStride = 332;
+const tileCatalogCapacity = wasmExports[tileCatalogCapacityName]();
+const tileCatalogBase = wasmExports[tileCatalogBufferName]();
+const tileCatalogCount = 653;
+assert.ok(tileCatalogCapacity >= tileCatalogCount);
+const tileCatalogBytes = new Uint8Array(wasmExports.memory.buffer, tileCatalogBase,
+  tileCatalogCount * tileCatalogStride);
+const tileCatalogView = new DataView(tileCatalogBytes.buffer, tileCatalogBase, tileCatalogBytes.length);
+// Entri layout dan jangkar berbagi tabel, tetapi memakai ID dan kolom berbeda.
+for (const [id, flags, active, dx, dy] of [
+  [0, 8, 1, -5, 7], [7, 4, 0, 80, 90], [41, 8, 2, 100, 200],
+  [42, 0, 1, 3, -4], [43, 255, 1, -11, 9], [652, 8, 1, 1000, -2000],
+]) {
+  const entry = id * tileCatalogStride;
+  tileCatalogView.setUint8(entry + 164, flags);
+  tileCatalogView.setUint8(entry + 320, active);
+  tileCatalogView.setInt32(entry + 324, dx, true);
+  tileCatalogView.setInt32(entry + 328, dy, true);
+}
+const runTileCatalogPosition = (dst, src, layout, count = tileCatalogCount) =>
+  wasmExports[tileCatalogPositionName](tileRenderBase + dst, tileRenderBase + src, layout, count);
+{
+  const src = 1;
+  const dst = tileRenderBytes.length - 8;
+  const catalogBefore = tileCatalogBytes.slice();
+  for (const [out, item, layout, count, rewrittenItem, position] of [
+    [dst, 42, 0, 653, null, [14.5, 34]],
+    [dst, 43, 7, 653, null, [28.5, 55]],
+    [dst, 41, 43, 653, null, [17.5, 38]],
+    [dst, 652, 652, 653, null, [23.5, 38]],
+    [dst, 43, 43, 43, null, [17.5, 46]],
+    [dst, 0, 0, 0, null, [17.5, 46]],
+    [src + 96, 42, 0, 653, 43, [28.5, 47]],
+  ]) {
+    writeTileRenderRecord(src, item, 1, 255);
+    if (rewrittenItem !== null) {
+      tileRenderView.setUint32(src + 56, rewrittenItem, true);
+      tileRenderView.setUint32(src + 88, 0, true);
+    }
+    const bytes = tileRenderBytes.slice();
+    const view = new DataView(bytes.buffer);
+    position.forEach((value, i) => view.setFloat32(out + 4 * i, value, true));
+    runTileCatalogPosition(out, src, layout, count);
+    assert.deepEqual(tileRenderBytes, bytes, `${tileCatalogPositionName}: item=${item}, layout=${layout}`);
+  }
+  const before = tileRenderBytes.slice();
+  for (const [out, record, count] of [[-1, src, 0], [dst + 1, src, 0],
+    [dst, -1, 0], [dst, tileRenderBytes.length - tileRenderRecordSize + 1, 0],
+    [dst, src, tileCatalogCapacity + 1], [dst, src, -1],
+    [tileCatalogBase - tileRenderBase, src, 0], [dst, tileCatalogBase - tileRenderBase, 0]]) {
+    assert.throws(() => runTileCatalogPosition(out, record, 0, count), WebAssembly.RuntimeError);
+    assert.deepEqual(tileRenderBytes, before, tileCatalogPositionName);
+  }
+  assert.deepEqual(tileCatalogBytes, catalogBefore, tileCatalogPositionName);
 }
 
 const runRectRecord = (name, dst, src) => wasmExports[name](recordBase + dst, recordBase + src);
@@ -881,6 +943,53 @@ if (process.argv[2] === "--original-wat") {
       }
     }
     console.log(`OK: WAT ${tilePositionId} (${tileRenderRecordName}), ${exact + nan} kasus (${alias} alias): ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
+  }
+  {
+    const refBase = 1024;
+    const refBytes = new Uint8Array(original.memory.buffer, refBase, tileRenderBytes.length);
+    const refCatalog = new Uint8Array(original.memory.buffer, itemTable, tileCatalogBytes.length);
+    refCatalog.set(tileCatalogBytes);
+    let cases = 0;
+    let alias = 0;
+    const compare = (dst, src, item, layout, mode, flip, count = tileCatalogCount, newXBits) => {
+      writeTileRenderRecord(src, item, mode, flip);
+      if (newXBits !== undefined) {
+        tileRenderView.setUint32(src + 56, newXBits, true);
+        tileRenderView.setUint32(src + 88, 0, true);
+      }
+      renderRef.setInt32(catalog + 8, count, true);
+      refBytes.set(tileRenderBytes);
+      original[tilePositionName](refBase + dst, refBase + src, layout);
+      runTileCatalogPosition(dst, src, layout, count);
+      assert.deepEqual(tileRenderBytes, refBytes,
+        `WAT ${tilePositionId}/${tileAdjustId}: dst=${dst}, src=${src}, item=${item}, layout=${layout}, mode=${mode}, flip=${flip}, count=${count}, aliasX=${newXBits}`);
+      if (dst < src + tileRenderRecordSize && src < dst + 8) alias += 1;
+      cases += 1;
+    };
+    const last = tileRenderBytes.length - 8;
+    for (const count of [0, 43, 44, tileCatalogCount]) {
+      for (const item of [-2147483648, -1, 0, 7, 41, 42, 43, 652, 653, 2147483647]) {
+        for (const layout of [-2147483648, -1, 0, 7, 41, 42, 43, 652, 653, 2147483647]) {
+          for (const mode of [0, 1, 2]) {
+            for (const flip of [0, 255]) compare(last, 1, item, layout, mode, flip, count);
+          }
+        }
+      }
+    }
+    // Semua alamat keluaran valid untuk dua rekaman tak sejajar dan ID berbeda.
+    for (const src of [1, 23]) {
+      for (let dst = 0; dst <= last; dst += 1) {
+        compare(dst, src, 42, 43, 1, 0);
+        compare(dst, src, 43, 7, 1, 255);
+      }
+      // Store awal mengganti ID atau mode sebelum lookup jangkar.
+      for (const newItem of [0, 41, 42, 43, 652, 653, 0xffffffff]) {
+        compare(src + 96, src, 42, 43, 1, 255, tileCatalogCount, newItem);
+      }
+      compare(src + 277, src, 43, 0, 0, 255, tileCatalogCount, 1);
+    }
+    assert.deepEqual(tileCatalogBytes, refCatalog, "katalog tidak boleh ditulis oleh renderer");
+    console.log(`OK: WAT ${tilePositionId}/${tileAdjustId} (${tileCatalogPositionName}), ${cases} kasus (${alias} alias) identik byte demi byte.`);
   }
   const refPointTransform = new DataView(original.memory.buffer);
   for (const [id, name, args] of pointTransformFunctions) {

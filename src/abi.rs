@@ -5,8 +5,9 @@
 //! tangan WASM masing-masing.
 
 use crate::geom::{
-    acosf, atan2f, cos_kernel, rect_expand, rect_from_xywh, rect_overlaps, rect_record_size,
-    rect_translate_scalars, signed_to_unit, sin_kernel, translate_rect_in_place,
+    TILE_CATALOG_ENTRY_SIZE, TILE_RENDER_RECORD_SIZE, TileRenderCatalog, acosf, atan2f, cos_kernel,
+    rect_expand, rect_from_xywh, rect_overlaps, rect_record_size, rect_translate_scalars,
+    signed_to_unit, sin_kernel, tile_render_position_from_record, translate_rect_in_place,
     vec2_angle_degrees, vec2_distance, vec2_length, vec2_normalize_in_place,
 };
 use crate::mat4::{self, Mat4};
@@ -288,8 +289,23 @@ pub extern "C" fn geom_tile_render_position(
     }
 }
 
-const TILE_RENDER_RECORD_SIZE: usize = 312;
 const TILE_RENDER_CAPACITY: usize = 336;
+const TILE_CATALOG_CAPACITY: usize = 1024;
+type TileCatalogEntry = [u8; TILE_CATALOG_ENTRY_SIZE];
+static mut TILE_CATALOG_BUFFER: [TileCatalogEntry; TILE_CATALOG_CAPACITY] =
+    [[0; TILE_CATALOG_ENTRY_SIZE]; TILE_CATALOG_CAPACITY];
+
+/// Alamat awal area katalog sintetis, terpisah dari area rekaman dan keluaran.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_tile_render_catalog_buffer() -> usize {
+    (&raw mut TILE_CATALOG_BUFFER).addr()
+}
+
+/// Kapasitas area katalog dalam jumlah entri 332 byte.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_tile_render_catalog_capacity() -> usize {
+    TILE_CATALOG_CAPACITY
+}
 static mut TILE_RENDER_BUFFER: [u8; TILE_RENDER_CAPACITY] = [0; TILE_RENDER_CAPACITY];
 
 /// Alamat awal area kerja 336 byte untuk tata letak render asli.
@@ -315,39 +331,48 @@ pub extern "C" fn geom_tile_render_position_from_record(
     let buffer = &raw mut TILE_RENDER_BUFFER;
     let out = rect_buffer_ptr(buffer, out, 8);
     let record = rect_buffer_ptr(buffer, record, TILE_RENDER_RECORD_SIZE).cast::<u8>();
-    // SAFETY: Kedua rentang terinisialisasi dan semua offset tercakup. Akses
-    // memakai pointer mentah tanpa membuat referensi yang dapat saling bertumpang tindih.
+    // SAFETY: Kedua rentang terinisialisasi dan sudah diperiksa.
     unsafe {
-        let load = |offset| record.add(offset).cast::<f32>().read_unaligned();
-        let base_x = load(56);
-        let offset_x = load(88);
-        let mut y = load(92) + load(60);
-        out.add(1).write_unaligned(y);
-        out.write_unaligned(offset_x + base_x);
+        tile_render_position_from_record(
+            out,
+            record,
+            || layout_item_flags as u8,
+            |item| (active != 0 && item == metadata_item).then_some([dx, dy]),
+        );
+    }
+}
 
-        // Penulisan awal bisa mengubah mode dan masukan jangkar.
-        if record.add(277).read() == 1 {
-            let shift = load(304);
-            let flipped = record.add(132).read() != 0;
-            let item = record.add(96).cast::<i32>().read_unaligned();
-            let bounds = record.add(72).cast::<[f32; 4]>().read_unaligned();
-            // Scratch WAT 1725/3239 terpisah dari area alias, jadi cukup pakai nilai lokal.
-            let [anchor_x, anchor_y] = crate::geom::tile_render_anchor(
-                bounds,
-                shift,
-                flipped,
-                item,
-                (active != 0 && item == metadata_item).then_some([dx, dy]),
-            );
-            out.write_unaligned(anchor_x);
-            y = anchor_y;
-            out.add(1).write_unaligned(y);
-        }
-
-        // Skala dibaca ulang sesudah seluruh penulisan sebelumnya.
-        if layout_item_flags & 8 != 0 {
-            out.add(1).write_unaligned(load(308) * -32.0 + y);
-        }
+/// WAT `2111`/`3239`: cari ID layout dan ID jangkar secara terpisah dalam
+/// `catalog_count` entri pertama dari `geom_tile_render_catalog_buffer`.
+/// ID negatif atau di luar jumlah entri dianggap tidak ada. Jumlah melebihi
+/// kapasitas memicu trap sebelum penulisan. `out` dan `record` boleh beralias.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_tile_render_position_from_catalog(
+    out: usize,
+    record: usize,
+    layout_item: i32,
+    catalog_count: usize,
+) {
+    if catalog_count > TILE_CATALOG_CAPACITY {
+        core::arch::wasm32::unreachable();
+    }
+    let buffer = &raw mut TILE_RENDER_BUFFER;
+    let out = rect_buffer_ptr(buffer, out, 8);
+    let record = rect_buffer_ptr(buffer, record, TILE_RENDER_RECORD_SIZE).cast::<u8>();
+    // SAFETY: Jumlah entri terperiksa; katalog terinisialisasi dan tidak
+    // beririsan dengan rekaman atau keluaran. Panggilan WASM berjalan sinkron.
+    unsafe {
+        let entries = core::slice::from_raw_parts(
+            (&raw const TILE_CATALOG_BUFFER).cast::<TileCatalogEntry>(),
+            catalog_count,
+        );
+        let catalog = TileRenderCatalog(entries);
+        tile_render_position_from_record(
+            out,
+            record,
+            || catalog.layout_flags(layout_item),
+            |item| catalog.anchor_offset(item),
+        );
     }
 }
 
