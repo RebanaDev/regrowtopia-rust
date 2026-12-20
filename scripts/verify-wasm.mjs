@@ -2,17 +2,65 @@
 // ditanam, dan satu pertandingan UNO penuh dari awal sampai selesai.
 // Dijalankan dari akar repositori.
 
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const wasmPath = "target/wasm32-unknown-unknown/release/regrowtopia_rust.wasm";
 const wasm = await WebAssembly.instantiate(readFileSync(wasmPath));
 const wasmExports = wasm.instance.exports;
 
+const colorFunctions = [
+  [945, "color_hsv_to_rgb"],
+  [946, "color_pack_rgba"],
+  [3056, "color_blend_opaque"],
+  [1031, "color_pack_rgba_scaled"],
+  [3034, "color_scale_packed_alpha"],
+  [454, "color_pack_palette_color"],
+];
+
+const layoutAnchor = "geom_layout_anchor_offset";
+const layoutExpand = "geom_layout_rect_i32_expand";
+const layoutTranslate = "geom_layout_rect_i32_translate";
+const layoutFunctions = [[775, layoutAnchor], [1832, layoutExpand], [1833, layoutTranslate]];
+
+const rectRecordCases = [
+  { id: 669, name: "geom_rect_from_record_669", srcSize: 52, slots: [4, 8, 44, 48] },
+  { id: 2719, name: "geom_rect_square16_from_record", srcSize: 12, slots: [4, 8] },
+  { id: 2726, name: "geom_rect_from_record_2726", srcSize: 44, slots: [28, 32, 36, 40] },
+];
+
+const quantizationFunctions = [
+  [4043, "geom_quantize_x_320", 449520, 320],
+  [4044, "geom_quantize_y_480", 449524, 480],
+  [4046, "geom_quantize_x_768", 449520, 768],
+  [4047, "geom_quantize_y_1024", 449524, 1024],
+];
+
 const expected = [
+  ...quantizationFunctions.map(([, name]) => name),
+  "geom_rect_record_buffer",
+  ...rectRecordCases.map(({ name }) => name),
+  "color_hsv_buffer",
+  ...colorFunctions.map(([, name]) => name),
+  ...layoutFunctions.map(([, name]) => name),
   "geom_vec2_length",
   "geom_vec2_distance",
+  "geom_atan2f",
+  "geom_vec2_angle_degrees",
   "geom_rect_overlaps",
+  "geom_rect_translate",
+  "geom_rect_translate_buffer",
+  "geom_rect_from_xywh",
+  "geom_rect_expand",
+  "geom_rect_record_size",
+  "geom_mat4_buffer",
+  "geom_mat4_zero",
+  "geom_mat4_translation_2d",
+  "geom_mat4_multiply",
+  "geom_mat4_project_point",
   "geom_signed_to_unit",
   "geom_sin_kernel",
   "geom_cos_kernel",
@@ -60,6 +108,697 @@ assert.equal(wasmExports.geom_vec2_length(3, 4), 5);
 assert.equal(wasmExports.geom_vec2_distance(1, 2, 4, 6), 5);
 assert.equal(wasmExports.geom_rect_overlaps(0, 0, 10, 10, 1, 1, 9, 9), 1);
 assert.equal(wasmExports.geom_rect_overlaps(0, 0, 10, 10, 10, 1, 11, 9), 0);
+
+const translationBase = wasmExports.geom_rect_translate_buffer();
+const translationMemory = new DataView(wasmExports.memory.buffer, translationBase, 32);
+const setFloats = (offset, values) => {
+  values.forEach((value, i) => translationMemory.setFloat32(offset + i * 4, value, true));
+};
+const rectAt = (offset) => [0, 4, 8, 12].map((i) => translationMemory.getFloat32(offset + i, true));
+
+// Alamat tidak sejajar dan delta terpisah.
+setFloats(1, [1, 2, 7, 8]);
+setFloats(21, [3, -2]);
+wasmExports.geom_rect_translate(translationBase + 1, translationBase + 21);
+assert.deepEqual(rectAt(1), [4, 0, 10, 6]);
+
+// Delta beralias dengan batas; setiap penulisan bisa mengubah pembacaan berikutnya.
+setFloats(0, [1, 2, 7, 8]);
+wasmExports.geom_rect_translate(translationBase, translationBase);
+assert.deepEqual(rectAt(0), [2, 4, 9, 12]);
+assert.throws(() => wasmExports.geom_rect_translate(translationBase + 17, translationBase), WebAssembly.RuntimeError);
+assert.throws(() => wasmExports.geom_rect_translate(translationBase, translationBase + 25), WebAssembly.RuntimeError);
+
+const rectCases = [
+  {
+    id: 764, name: "geom_rect_from_xywh", sizes: [16, 16],
+    cases: [
+      [16, 0, [[0, [2, -0, -5, -0]]], [2, -0, -3, -0]],
+      [4, 0, [[0, [2, 3, 7, 11]]], [2, 2, 4, 6]],
+    ],
+  },
+  {
+    id: 1431, name: "geom_rect_expand", sizes: [16, 16],
+    cases: [
+      [0, 16, [[0, [1, 2, 7, 8]], [16, [3, -2, 5, -4]]], [-2, 4, 12, 4]],
+      [4, 0, [[0, [2, 5, 11, 17, 23]]], [3, 8, 28, 51]],
+    ],
+  },
+  {
+    id: 6162, name: "geom_rect_record_size", sizes: [8, 24],
+    cases: [
+      [24, 0, [[0, [99, 98, 8, -2, 3, 5]]], [-5, 7]],
+      [13, 1, [[1, [99, 98, 8, -2, 3, 5]]], [-5, 7]],
+    ],
+  },
+];
+const rectBytes = new Uint8Array(wasmExports.memory.buffer, translationBase, 32);
+for (const { name, sizes: [dstSize, srcSize], cases } of rectCases) {
+  const run = (dst, src) => wasmExports[name](translationBase + dst, translationBase + src);
+  for (const [dst, src, inputs, expected] of cases) {
+    rectBytes.fill(0);
+    inputs.forEach(([offset, values]) => setFloats(offset, values));
+    run(dst, src);
+    const actual = expected.map((_, i) => translationMemory.getFloat32(dst + i * 4, true));
+    assert.deepEqual(actual, expected, name);
+  }
+  const before = rectBytes.slice();
+  assert.throws(() => run(33 - dstSize, 0), WebAssembly.RuntimeError);
+  assert.throws(() => run(0, 33 - srcSize), WebAssembly.RuntimeError);
+  assert.throws(() => run(-1, 0), WebAssembly.RuntimeError);
+  assert.deepEqual(rectBytes, before, `${name}: argumen tidak valid mengubah area kerja`);
+}
+
+const recordBase = wasmExports.geom_rect_record_buffer();
+const recordBytes = new Uint8Array(wasmExports.memory.buffer, recordBase, 80);
+const recordView = new DataView(recordBytes.buffer, recordBase, recordBytes.length);
+const runRectRecord = (name, dst, src) => wasmExports[name](recordBase + dst, recordBase + src);
+for (const { name, srcSize, slots } of rectRecordCases) {
+  recordBytes.fill(0xa5);
+  const src = 1;
+  const dst = recordBytes.length - 16;
+  [-0, -5, 7, -2].slice(0, slots.length).forEach((value, i) => {
+    recordView.setFloat32(src + slots[i], value, true);
+  });
+  const before = recordBytes.slice();
+  runRectRecord(name, dst, src);
+  assert.deepEqual([0, 4, 8, 12].map((i) => recordView.getFloat32(dst + i, true)),
+    slots.length === 2 ? [-0, -5, 16, 11] : [-0, -5, 7, -7], name);
+  assert.deepEqual(recordBytes.subarray(0, dst), before.subarray(0, dst), name);
+  const after = recordBytes.slice();
+  for (const [d, s] of [[dst + 1, src], [dst, recordBytes.length - srcSize + 1], [-1, src], [dst, -1]]) {
+    assert.throws(() => runRectRecord(name, d, s), WebAssembly.RuntimeError, name);
+  }
+  assert.deepEqual(recordBytes, after, `${name}: alamat tidak valid mengubah area kerja`);
+}
+
+const runLayout = (engine, base, name, dst, ...args) => {
+  if (name === layoutAnchor) args[0] += base;
+  engine[name](base + dst, ...args);
+};
+const runRustLayout = (name, ...args) => runLayout(wasmExports, translationBase, name, ...args);
+const putIntBounds = (dst, bounds) => {
+  bounds.forEach((value, i) => translationMemory.setInt32(dst + 4 * i, value, true));
+};
+const integerBounds = [1, 2, 7, 8];
+const anchorExpected = [[0, 0], [4, 6], [4, 12], [8, 0], [0, 12], [4, 0], [0, 6], [8, 12], [8, 6]];
+setFloats(17, [8, 12]);
+for (const [mode, expected] of anchorExpected.entries()) {
+  runRustLayout(layoutAnchor, 1, 17, mode);
+  assert.deepEqual([1, 5].map((i) => translationMemory.getFloat32(i, true)), expected);
+}
+for (const [name, expected] of [[layoutExpand, [-2, 4, 10, 6]], [layoutTranslate, [4, 0, 10, 6]]]) {
+  putIntBounds(1, integerBounds);
+  runRustLayout(name, 1, 3, -2);
+  assert.deepEqual([1, 5, 9, 13].map((i) => translationMemory.getInt32(i, true)), expected);
+}
+const beforeInvalidLayoutCalls = rectBytes.slice();
+for (const [name, args] of [
+  [layoutAnchor, [-1, 0, 1]], [layoutAnchor, [25, 0, 1]], [layoutAnchor, [0, 25, 1]],
+  [layoutExpand, [17, 1, 1]], [layoutTranslate, [-1, 1, 1]],
+]) {
+  assert.throws(() => runRustLayout(name, ...args), WebAssembly.RuntimeError, name);
+}
+assert.deepEqual(rectBytes, beforeInvalidLayoutCalls, "alamat tata letak tidak valid mengubah area kerja");
+
+const matrixBase = wasmExports.geom_mat4_buffer();
+const matrixBytes = new Uint8Array(wasmExports.memory.buffer, matrixBase, 128);
+const matrixView = new DataView(matrixBytes.buffer, matrixBase, matrixBytes.length);
+const putMatrixFloats = (offset, values) => {
+  values.forEach((value, i) => matrixView.setFloat32(offset + i * 4, value, true));
+};
+const readMatrixFloats = (offset, slots) =>
+  Array.from({ length: slots }, (_, i) => matrixView.getFloat32(offset + i * 4, true));
+const matZero = "geom_mat4_zero";
+const matTranslate = "geom_mat4_translation_2d";
+const matMultiply = "geom_mat4_multiply";
+const matProject = "geom_mat4_project_point";
+const matrixFunctions = [[1418, matZero], [2168, matTranslate], [1708, matMultiply], [3179, matProject]];
+const runMatrix = (name, args) => {
+  const pointerCount = name === matProject ? 3 : name === matMultiply ? 2 : 1;
+  wasmExports[name](...args.map((arg, i) => i < pointerCount ? matrixBase + arg : arg));
+};
+const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+const projectCases = [
+  [2, [3, 2, 3]],
+  [0, [6, 4, 6]],
+  [-0, [6, 4, 6]],
+  [-2, [-3, -2, -3]],
+  [Infinity, [0, 0, 0]],
+  [NaN, [NaN, NaN, NaN]],
+];
+const setProjectionCase = (w) => {
+  putMatrixFloats(1, identity);
+  putMatrixFloats(49, [4, 5, 0, w]);
+  putMatrixFloats(65, [2, -1, 6]);
+  if (Object.is(w, -0)) {
+    // Tiga produk -0 membuat w tetap -0, bukan +0.
+    [13, 29, 45].forEach((offset, i) => matrixView.setFloat32(offset, i === 1 ? 0 : -0, true));
+  }
+};
+
+matrixBytes.fill(0xa5);
+runMatrix(matZero, [1]);
+assert.deepEqual(readMatrixFloats(1, 16), Array(16).fill(0));
+assert.equal(matrixBytes[0], 0xa5);
+assert.equal(matrixBytes[65], 0xa5);
+runMatrix(matTranslate, [1, -0, 5]);
+assert.deepEqual(readMatrixFloats(1, 16), identity.with(12, -0).with(13, 5));
+putMatrixFloats(0, identity.with(0, 2).with(5, 3));
+runMatrix(matTranslate, [64, 5, -7]);
+runMatrix(matMultiply, [0, 64]);
+assert.deepEqual(readMatrixFloats(0, 16), identity.with(0, 2).with(5, 3).with(12, 10).with(13, -21));
+for (const [w, expected] of projectCases) {
+  setProjectionCase(w);
+  runMatrix(matProject, [79, 1, 65]);
+  assert.deepEqual(readMatrixFloats(79, 3), expected);
+}
+const beforeInvalidMatrixCalls = matrixBytes.slice();
+for (const [name, args] of [
+  [matZero, [-1]], [matZero, [65]], [matTranslate, [65, 1, 2]],
+  [matMultiply, [65, 0]], [matMultiply, [0, 65]],
+  [matProject, [117, 0, 0]], [matProject, [0, 65, 0]], [matProject, [0, 0, 117]],
+]) {
+  assert.throws(() => runMatrix(name, args), WebAssembly.RuntimeError, name);
+}
+assert.deepEqual(matrixBytes, beforeInvalidMatrixCalls, "alamat matriks tidak valid mengubah area kerja");
+
+// Kasus yang membedakan jalur x=1 dari saturasi atan2f biasa.
+assert.equal(wasmExports.geom_atan2f(Infinity, 1), Math.fround(1.570796251296997));
+assert.equal(wasmExports.geom_atan2f(Infinity, 2), Math.fround(Math.PI / 2));
+assert.equal(wasmExports.geom_atan2f(-0, Infinity), -0);
+assert.equal(wasmExports.geom_vec2_angle_degrees(3, 4, 3, 2), 90);
+assert.equal(wasmExports.geom_vec2_angle_degrees(1, -0, 0, 0), -0);
+
+const colorBase = wasmExports.color_hsv_buffer();
+const colorBytes = new Uint8Array(wasmExports.memory.buffer, colorBase, 16);
+const colorView = new DataView(colorBytes.buffer, colorBase, colorBytes.length);
+const runHsv = (args, offsets) =>
+  wasmExports.color_hsv_to_rgb(...args, ...offsets.map((offset) => colorBase + offset));
+
+colorBytes.fill(0xa5);
+runHsv([1 / 3, 1, 1], [1, 5, 9]);
+assert.deepEqual([1, 5, 9].map((offset) => colorView.getFloat32(offset, true)), [0, 1, 0]);
+assert.deepEqual([colorBytes[0], ...colorBytes.slice(13)], Array(4).fill(0xa5));
+// Urutan penyimpanan dapat diamati saat ketiga alamat beralias.
+runHsv([0, 1, 1], [1, 1, 1]);
+assert.equal(colorView.getFloat32(1, true), 0);
+runHsv([NaN, -0, 1], [0, 1, 2]);
+assert.deepEqual([...colorBytes.slice(0, 6)], [0, 0, 128, 63, 63, 63]);
+const beforeInvalidColorCalls = colorBytes.slice();
+for (const offsets of [[-1, 4, 8], [0, 13, 8], [0, 4, 13]]) {
+  assert.throws(() => runHsv([0, 1, 1], offsets), WebAssembly.RuntimeError);
+  assert.deepEqual(colorBytes, beforeInvalidColorCalls);
+}
+assert.equal(wasmExports.color_pack_rgba(0.5, 0.25, 0.75, 1) >>> 0, 0xffbf4080);
+assert.equal(wasmExports.color_pack_rgba(NaN, Infinity, -1, -Infinity), 0xff00);
+assert.equal(wasmExports.color_blend_opaque(0x12345678, 0xfeabcdef) >>> 0, 0xff345678);
+assert.equal(wasmExports.color_blend_opaque(0x12345678, 0xffabcdef) >>> 0, 0xffabcdef);
+assert.equal(wasmExports.color_pack_rgba_scaled(0, 0, 0, 1, 0.5) >>> 0, 0x80000000);
+assert.equal(wasmExports.color_scale_packed_alpha(0xff123456, 0.5), 0x7f123456);
+assert.equal(wasmExports.color_scale_packed_alpha(0xff123456, NaN), 0x123456);
+assert.equal(wasmExports.color_pack_palette_color(0, 0, 0, 1, 0.5, 0.5), 0x40000000);
+
+for (const [, name, , divisor] of quantizationFunctions) {
+  const run = wasmExports[name];
+  assert.equal(run(0.75, 10), Math.fround(7 / divisor), name);
+  assert.equal(run(-0.75, 10), Math.fround(-7 / divisor), name);
+  assert.equal(run(0.75, -10), Math.fround(-7 / divisor), name);
+  assert.equal(run(-0.25, 1), 0, name);
+  assert.equal(run(NaN, 10), 0, name);
+  assert.equal(run(Infinity, 0), 0, name);
+  assert.equal(run(Infinity, 1), Math.fround(0x80000000 / divisor), name);
+  assert.equal(run(-Infinity, 1), Math.fround(-0x80000000 / divisor), name);
+}
+
+// Opsional: node scripts/verify-wasm.mjs --original-wat ../decompiled/regrowtopia.wat
+// Kompilasi hanya fungsi geometri/warna terpilih dan 64 byte tabel trigonometrinya.
+if (process.argv[2] === "--original-wat") {
+  assert.ok(process.argv[3], "jalur WAT asli diperlukan");
+  const originalWat = readFileSync(process.argv[3], "utf8");
+  const fn = (id, name) => {
+    const pattern = new RegExp(`^  \\(func \\(;${id};\\) \\(type \\d+\\)([\\s\\S]*?)(?=^  \\S)`, "m");
+    const match = originalWat.match(pattern);
+    assert.ok(match, `fungsi WAT ${id} tidak ditemukan`);
+    const body = match[1].replace(/\bcall (538|1418|2656)\b/g, "call $f$1");
+    return `(func $f${id}${name ? ` (export "${name}")` : ""}${body}`;
+  };
+  const functions = [
+    ...quantizationFunctions.map(([id, name]) => fn(id, name)),
+    ...layoutFunctions.map(([id, name]) => fn(id, name)),
+    ...matrixFunctions.map(([id, name]) => fn(id, name)),
+    ...colorFunctions.map(([id, name]) => fn(id, name)),
+    ...rectCases.map(({ id, name }) => fn(id, name)),
+    ...rectRecordCases.map(({ id, name }) => fn(id, name)),
+    fn(2656), fn(538, "geom_atan2f"), fn(441, "geom_vec2_angle_degrees"),
+  ];
+  const init = /i32\.const (\d+)\s+i32\.const 0\s+i32\.const (\d+)\s+memory\.init 21\b/.exec(originalWat);
+  const segment = /^  \(data \(;21;\) "/m.exec(originalWat);
+  assert.ok(init && segment, "inisialisasi segmen 21 tidak ditemukan");
+  const tableStart = 387984;
+  const tableSize = 64;
+  const base = Number(init[1]);
+  assert.ok(base <= tableStart && tableStart + tableSize <= base + Number(init[2]));
+  const byte = /\\(?:[\da-f]{2}|[nrt\\"])|[^"\\]/iy;
+  byte.lastIndex = segment.index + segment[0].length;
+  let table = "";
+  for (let address = base; address < tableStart + tableSize; address += 1) {
+    const token = byte.exec(originalWat);
+    assert.ok(token, `byte segmen 21 tidak ditemukan pada ${address}`);
+    if (address >= tableStart) table += token[0];
+  }
+  // Tujuh halaman juga mencakup slot state warna asli di alamat 441888.
+  const reference = `(module (memory (export "memory") 7)
+    (global (mut i32) (i32.const 512))
+    (data (i32.const ${tableStart}) "${table}")
+    ${functions.join("\n")})`;
+  const temp = mkdtempSync(join(tmpdir(), "regrowtopia-geometry-"));
+  const referencePath = join(temp, "original.wasm");
+  let binary;
+  try {
+    execFileSync("wat2wasm", ["-", "-o", referencePath], { input: reference });
+    binary = readFileSync(referencePath);
+  } finally {
+    rmSync(temp, { recursive: true });
+  }
+  const { instance: { exports: original } } = await WebAssembly.instantiate(binary);
+  const originalBytes = new Uint8Array(original.memory.buffer, 0, rectBytes.length);
+
+  // Semua pasangan offset valid, termasuk alias parsial pada batas byte.
+  // Batasi byte ke 0x7e agar setiap jendela f32 masukan berhingga.
+  const initial = Uint8Array.from({ length: rectBytes.length }, (_, i) => (i * 29 + 7) % 127);
+  for (const { id, name, sizes: [dstSize, srcSize], cases } of rectCases) {
+    let count = 0;
+    const compare = (dst, src) => {
+      originalBytes.set(rectBytes);
+      wasmExports[name](translationBase + dst, translationBase + src);
+      original[name](dst, src);
+      assert.deepEqual(rectBytes, originalBytes, `WAT ${id}: dst=${dst}, src=${src}`);
+      count += 1;
+    };
+    for (const [dst, src, inputs] of cases) {
+      rectBytes.fill(0);
+      inputs.forEach(([offset, values]) => setFloats(offset, values));
+      compare(dst, src);
+    }
+    for (let dst = 0; dst <= rectBytes.length - dstSize; dst += 1) {
+      for (let src = 0; src <= rectBytes.length - srcSize; src += 1) {
+        rectBytes.set(initial);
+        compare(dst, src);
+      }
+    }
+    console.log(`OK: WAT ${id} (${name}), ${count} kasus identik byte demi byte.`);
+  }
+
+  const scratch = new DataView(new ArrayBuffer(4));
+  const fromBits = (bits) => {
+    scratch.setUint32(0, bits, true);
+    return scratch.getFloat32(0, true);
+  };
+  const toBits = (value) => {
+    scratch.setFloat32(0, value, true);
+    return scratch.getUint32(0, true);
+  };
+  const quantizationMemory = new DataView(original.memory.buffer);
+  const quantizationEdgeBits = [
+    0, 0x80000000, 1, 0x80000001, 0x3f3fffff, 0x3f400000,
+    0x3f7fffff, 0x3f800000, 0x3f800001, 0xbf7fffff, 0xbf800000, 0xbf800001,
+    0x4effffff, 0x4f000000, 0x4f000001, 0xceffffff, 0xcf000000, 0xcf000001,
+    0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000, 0x7fc12345, 0xff812345,
+  ];
+  for (const [id, name, address] of quantizationFunctions) {
+    let count = 0;
+    const compare = (bits, extent) => {
+      const value = fromBits(bits);
+      quantizationMemory.setInt32(address, extent, true);
+      assert.equal(toBits(wasmExports[name](value, extent)), toBits(original[name](value)),
+        `WAT ${id}: f32=0x${(bits >>> 0).toString(16)}, dimensi=${extent}`);
+      count += 1;
+    };
+    for (const extent of [0, 1, -1, 10, -10, 320, 480, 768, 1024, 1920, 0x1000001, 0x7fffffff, -0x80000000]) {
+      for (const bits of quantizationEdgeBits) compare(bits, extent);
+    }
+    let state = 0x6d2b79f5;
+    const next = () => (state = (Math.imul(state, 1664525) + 1013904223) | 0);
+    for (let i = 0; i < 512; i += 1) {
+      const bits = next();
+      compare(bits, next());
+    }
+    console.log(`OK: WAT ${id} (${name}), ${count} hasil f32 identik bit demi bit.`);
+  }
+
+  const referenceRecordBytes = new Uint8Array(original.memory.buffer, 0, recordBytes.length);
+  const referenceRecordView = new DataView(referenceRecordBytes.buffer, 0, referenceRecordBytes.length);
+  const recordInitial = Uint8Array.from({ length: recordBytes.length }, (_, i) => (i * 29 + 7) % 127);
+  const recordEdgeBits = [0, 0x80000000, 1, 0x80000001, 0x7f7fffff, 0xff7fffff,
+    0x7f800000, 0xff800000, 0x7fc12345, 0xff812345];
+  for (const { id, name, srcSize, slots } of rectRecordCases) {
+    let exact = 0;
+    let nan = 0;
+    const compare = (dst, src) => {
+      const context = `WAT ${id}: dst=${dst}, src=${src}`;
+      referenceRecordBytes.set(recordBytes);
+      runRectRecord(name, dst, src);
+      original[name](dst, src);
+      let sameBits = true;
+      // Hanya hasil penjumlahan boleh berbeda representasi NaN, bukan koordinat salinan.
+      for (const offset of [dst + 8, dst + 12]) {
+        const actual = recordView.getUint32(offset, true);
+        const expected = referenceRecordView.getUint32(offset, true);
+        if (actual === expected) continue;
+        assert.ok(Number.isNaN(fromBits(actual)) && Number.isNaN(fromBits(expected)), context);
+        referenceRecordView.setUint32(offset, actual, true);
+        sameBits = false;
+      }
+      assert.deepEqual(recordBytes, referenceRecordBytes, context);
+      if (sameBits) exact += 1;
+      else nan += 1;
+    };
+    for (let dst = 0; dst <= recordBytes.length - 16; dst += 1) {
+      for (let src = 0; src <= recordBytes.length - srcSize; src += 1) {
+        recordBytes.set(recordInitial);
+        compare(dst, src);
+      }
+    }
+    // Masukan f32 khusus, termasuk nol bertanda, overflow, NaN dan alias parsial.
+    for (const [dst, src] of [[64, 1], [1, 1], [9, 1], [10, 1], [1, 9], [45, 1]]) {
+      for (const a of recordEdgeBits) {
+        for (const b of recordEdgeBits) {
+          recordBytes.set(recordInitial);
+          slots.forEach((slot, i) => recordView.setUint32(src + slot, [a, b, b, a][i], true));
+          compare(dst, src);
+        }
+      }
+    }
+    console.log(`OK: WAT ${id} (${name}), ${exact + nan} kasus: ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
+  }
+
+  const compareLayout = (id, name, args, allowNaN = false) => {
+    originalBytes.set(rectBytes);
+    runRustLayout(name, ...args);
+    runLayout(original, 0, name, ...args);
+    let exact = true;
+    if (allowNaN) {
+      const reference = new DataView(originalBytes.buffer, 0, originalBytes.length);
+      for (const offset of [args[0], args[0] + 4]) {
+        const actual = translationMemory.getUint32(offset, true);
+        const expected = reference.getUint32(offset, true);
+        if (actual === expected) continue;
+        assert.ok(Number.isNaN(fromBits(actual)) && Number.isNaN(fromBits(expected)), `WAT ${id}: ${args}`);
+        reference.setUint32(offset, actual, true);
+        exact = false;
+      }
+    }
+    assert.deepEqual(rectBytes, originalBytes, `WAT ${id}: ${args}`);
+    return exact;
+  };
+  for (const [id, name] of layoutFunctions) {
+    let exact = 0;
+    let nan = 0;
+    if (name === layoutAnchor) {
+      for (const mode of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -1, 0x80000000]) {
+        for (let dst = 0; dst <= rectBytes.length - 8; dst += 1) {
+          for (let src = 0; src <= rectBytes.length - 8; src += 1) {
+            rectBytes.set(initial);
+            if (compareLayout(id, name, [dst, src, mode], true)) exact += 1;
+            else nan += 1;
+          }
+        }
+        const edges = [0, -0, fromBits(1), fromBits(0x80000001), fromBits(0x7f7fffff),
+          -Infinity, Infinity, fromBits(0x7fc12345), fromBits(0xff812345)];
+        for (const width of edges) {
+          for (const height of edges) {
+            for (const [dst, src] of [[1, 17], [1, 1], [5, 1], [1, 5]]) {
+              rectBytes.set(initial);
+              setFloats(src, [width, height]);
+              if (compareLayout(id, name, [dst, src, mode], true)) exact += 1;
+              else nan += 1;
+            }
+          }
+        }
+      }
+    } else {
+      const intEdges = [-0x80000000, -0x7fffffff, -2, -1, 0, 1, 2, 0x7ffffffe, 0x7fffffff];
+      for (let dst = 0; dst <= rectBytes.length - 16; dst += 1) {
+        for (const bounds of [integerBounds, [0x7fffffff, -0x80000000, -0x80000000, 0x7fffffff],
+          [-0x80000000, 0x7fffffff, 0x7fffffff, -0x80000000]]) {
+          for (const dx of intEdges) {
+            for (const dy of intEdges) {
+              rectBytes.set(initial);
+              putIntBounds(dst, bounds);
+              compareLayout(id, name, [dst, dx, dy]);
+              exact += 1;
+            }
+          }
+        }
+      }
+    }
+    console.log(`OK: WAT ${id} (${name}), ${exact + nan} kasus: ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
+  }
+
+  const counts = new Map([[538, [0, 0]], [441, [0, 0]]]);
+  const compareFloat = (id, actual, expected, args) => {
+    const count = counts.get(id);
+    // WASM tidak menjamin payload atau tanda NaN dari operasi aritmetika.
+    if (Number.isNaN(expected)) {
+      assert.ok(Number.isNaN(actual), `WAT ${id}: keluaran seharusnya NaN`);
+      count[1] += 1;
+    } else {
+      const a = toBits(actual);
+      const b = toBits(expected);
+      if (a !== b) assert.equal(a, b, `WAT ${id}: masukan ${args.map(toBits).map((n) => n.toString(16))}`);
+      count[0] += 1;
+    }
+  };
+  const compareAtan = (y, x) => {
+    compareFloat(538, wasmExports.geom_atan2f(y, x), original.geom_atan2f(y, x), [y, x]);
+  };
+  const refPoints = new DataView(original.memory.buffer, 0, 32);
+  const compareAngle = (ax, ay, bx, by) => {
+    const args = [ax, ay, bx, by];
+    args.forEach((value, i) => refPoints.setFloat32(1 + 4 * i, value, true));
+    compareFloat(441, wasmExports.geom_vec2_angle_degrees(...args), original.geom_vec2_angle_degrees(1, 9), args);
+  };
+
+  // Nol bertanda, subnormal, ambang reduksi atanf (termasuk rasio 2^26), dan NaN.
+  const edges = [0, 1, 0x007fffff, 0x00800000, 0x3f800000, 0x7f7fffff, 0x7f800000, 0x7fc12345];
+  for (const b of [0x39800000, 0x3ee00000, 0x3f300000, 0x3f980000, 0x401c0000, 0x4c800000, 0x32800000]) {
+    edges.push(b - 1, b, b + 1);
+  }
+  const signedEdges = edges.flatMap((b) => [fromBits(b), fromBits(b | 0x80000000)]);
+  for (const y of signedEdges) {
+    for (const x of signedEdges) {
+      compareAtan(y, x);
+      compareAngle(x, y, 0, 0);
+    }
+  }
+  compareAngle(3, 4, 3, 2);
+  compareAngle(3, 2, 3, 4);
+  compareAngle(2, 2, 2, 2);
+  compareAngle(Infinity, 1, Infinity, 0);
+
+  let state = 0x6d2b79f5;
+  const randomFloat = () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return fromBits(state);
+  };
+  for (let i = 0; i < 100_000; i += 1) {
+    const a = randomFloat();
+    const b = randomFloat();
+    compareAtan(a, b);
+    compareAtan(a, 1); // Uji kernel 2656 langsung lewat jalur pintas 538.
+    compareAngle(a, b, randomFloat(), randomFloat());
+  }
+  for (const [id, [bits, nans]] of counts) {
+    console.log(`OK: WAT ${id}, ${bits} hasil identik bit demi bit; ${nans} sama-sama NaN.`);
+  }
+
+  const originalMatrix = new Uint8Array(original.memory.buffer, 0, matrixBytes.length);
+  const originalMatrixView = new DataView(originalMatrix.buffer, 0, originalMatrix.length);
+  const matrixCounts = new Map(matrixFunctions.map(([id, name]) => [name, { id, exact: 0, nan: 0 }]));
+  const compareMatrix = (name, args) => {
+    const count = matrixCounts.get(name);
+    const [dst] = args;
+    const end = dst + (name === matProject ? 12 : 64);
+    const context = `WAT ${count.id}: ${args}`;
+    originalMatrix.set(matrixBytes);
+    runMatrix(name, args);
+    original[name](...args);
+    let equalBits = true;
+    for (let offset = dst; offset < end; offset += 4) {
+      const actual = matrixView.getUint32(offset, true);
+      const expected = originalMatrixView.getUint32(offset, true);
+      if (actual !== expected) {
+        // Hanya payload atau tanda NaN yang boleh berbeda.
+        assert.ok(Number.isNaN(fromBits(actual)) && Number.isNaN(fromBits(expected)), `${context}, byte ${offset}: ${actual.toString(16)} != ${expected.toString(16)}`);
+        equalBits = false;
+      }
+    }
+    for (let i = 0; i < matrixBytes.length; i += 1) {
+      if (i < dst || i >= end) assert.equal(matrixBytes[i], originalMatrix[i], context);
+    }
+    count[equalBits ? "exact" : "nan"] += 1;
+  };
+
+  const matrixInitial = Uint8Array.from({ length: matrixBytes.length }, (_, i) => (i * 29 + 7) % 127);
+  const lastMat = matrixBytes.length - 64;
+  for (let dst = 0; dst <= lastMat; dst += 1) {
+    matrixBytes.set(matrixInitial);
+    compareMatrix(matZero, [dst]);
+    for (const [x, y] of [[3, -7], [-0, 0], [Infinity, -Infinity], [fromBits(1), fromBits(0x7fc12345)]]) {
+      matrixBytes.set(matrixInitial);
+      compareMatrix(matTranslate, [dst, x, y]);
+    }
+    for (let rhs = 0; rhs <= lastMat; rhs += 1) {
+      matrixBytes.set(matrixInitial);
+      compareMatrix(matMultiply, [dst, rhs]);
+    }
+  }
+  for (const [w] of projectCases) {
+    matrixBytes.set(matrixInitial);
+    setProjectionCase(w);
+    compareMatrix(matProject, [79, 1, 65]);
+  }
+  // Uji irisan antar-rentang, termasuk perubahan matriks oleh koordinat yang baru ditulis.
+  for (const matrix of [0, 1, 64]) {
+    for (const dst of [0, 1, 4, 12, 53, 64, 65, 116]) {
+      for (const point of [0, 1, 4, 8, 53, 64, 65, 116]) {
+        matrixBytes.set(matrixInitial);
+        compareMatrix(matProject, [dst, matrix, point]);
+      }
+    }
+  }
+  // Campurkan pola bit f32 dengan nilai berhingga yang besarnya sebanding.
+  const fillMatrix = (n) => {
+    for (let i = 0; i < matrixBytes.length; i += 4) {
+      const x = randomFloat();
+      matrixView.setFloat32(i, n % 2 === 0 ? x : (toBits(x) | 0) / 0x100000, true);
+    }
+  };
+  for (let i = 0; i < 4096; i += 1) {
+    fillMatrix(i);
+    compareMatrix(matMultiply, [0, 64]);
+    fillMatrix(i);
+    compareMatrix(matProject, [76, 0, 64]);
+  }
+  for (const [name, { id, exact, nan }] of matrixCounts) {
+    console.log(`OK: WAT ${id} (${name}), ${exact + nan} kasus: ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
+  }
+
+  // HSV: bandingkan seluruh area (termasuk byte di luar ketiga keluaran).
+  const hsvReference = new Uint8Array(original.memory.buffer, 256, colorBytes.length);
+  const referenceView = new DataView(original.memory.buffer);
+  let hsvExact = 0;
+  let hsvNaN = 0;
+  const compareHsv = (args, offsets, separate = false) => {
+    colorBytes.fill(0xa5);
+    hsvReference.set(colorBytes);
+    runHsv(args, offsets);
+    original.color_hsv_to_rgb(...args, ...offsets.map((offset) => hsvReference.byteOffset + offset));
+    const context = `WAT 945: ${args.map(toBits)}, offset ${offsets}`;
+    let sameBits = true;
+    if (separate) {
+      for (const offset of offsets) {
+        const referenceOffset = hsvReference.byteOffset + offset;
+        const expected = referenceView.getUint32(referenceOffset, true);
+        const actual = colorView.getUint32(offset, true);
+        if (actual !== expected) {
+          assert.ok(Number.isNaN(fromBits(actual)) && Number.isNaN(fromBits(expected)), context);
+          // Representasi NaN boleh berbeda; normalisasi hanya setelah verifikasi.
+          referenceView.setUint32(referenceOffset, actual, true);
+          sameBits = false;
+        }
+      }
+    }
+    assert.deepEqual(colorBytes, hsvReference, context);
+    if (sameBits) hsvExact += 1;
+    else hsvNaN += 1;
+  };
+  for (let r = 0; r <= 12; r += 1) {
+    for (let g = 0; g <= 12; g += 1) {
+      for (let b = 0; b <= 12; b += 1) {
+        compareHsv([0.7, 0.75, 0.9], [r, g, b]);
+        compareHsv([NaN, -0, 0.9], [r, g, b]);
+      }
+    }
+  }
+  const hueEdges = [...signedEdges];
+  for (let i = 1; i <= 6; i += 1) {
+    const bits = toBits(i / 6);
+    for (const delta of [-1, 0, 1]) {
+      const hue = fromBits(bits + delta);
+      hueEdges.push(hue, -hue);
+    }
+  }
+  const colorEdges = [-Infinity, -1, -0, 0, fromBits(1), fromBits(0x00080000),
+    0.5, fromBits(0x3f7fffff), 1, fromBits(0x3f800001), 2, fromBits(0x7f7fffff), Infinity, NaN];
+  for (const hue of hueEdges) {
+    for (const saturation of colorEdges) {
+      for (const value of colorEdges) compareHsv([hue, saturation, value], [1, 6, 12], true);
+    }
+  }
+  for (let i = 0; i < 4096; i += 1) {
+    compareHsv([randomFloat(), randomFloat(), randomFloat()], [1, 6, 12], true);
+  }
+  console.log(`OK: WAT 945 (color_hsv_to_rgb), ${hsvExact + hsvNaN} kasus: ${hsvExact} identik byte demi byte, ${hsvNaN} hanya berbeda representasi NaN.`);
+
+  // Nilai eksplisit ABI Rust dituliskan ke lokasi yang dibaca WAT asli.
+  const rgbaPointer = 1025;
+  const writeRgba = (pointer, rgba) => {
+    rgba.forEach((value, i) => referenceView.setFloat32(pointer + 4 * i, value, true));
+  };
+  const packedCounts = new Map(colorFunctions.slice(1).map(([id, name]) => [name, { id, count: 0 }]));
+  const comparePacked = (name, actualArgs, originalArgs) => {
+    const record = packedCounts.get(name);
+    assert.equal(wasmExports[name](...actualArgs) >>> 0, original[name](...originalArgs) >>> 0,
+      `WAT ${record.id}: ${actualArgs}`);
+    record.count += 1;
+  };
+  const comparePalette = (rgba, opacity, scale, packed, sample) => {
+    const statePointer = sample % 2 === 0 ? 8192 : 12288;
+    const index = [-1, 0, 1, 8][sample % 4];
+    referenceView.setUint32(441888, statePointer, true);
+    referenceView.setFloat32(statePointer + 2956, scale, true);
+    writeRgba(rgbaPointer, rgba);
+    writeRgba(statePointer + 3196 + 16 * index, rgba);
+    comparePacked("color_pack_rgba", rgba, [rgbaPointer]);
+    comparePacked("color_pack_rgba_scaled", [...rgba, scale], [rgbaPointer]);
+    comparePacked("color_scale_packed_alpha", [packed, scale], [packed]);
+    comparePacked("color_pack_palette_color", [...rgba, opacity, scale], [index, opacity]);
+  };
+  for (const scale of colorEdges) {
+    for (const alpha of colorEdges) {
+      for (const opacity of colorEdges) {
+        comparePalette([0.125, 0.25, 0.75, alpha], opacity, scale, 0xff123456, 0);
+      }
+    }
+  }
+  // Setiap ambang pembulatan byte dan kedua tetangga f32-nya.
+  for (let byte = 0; byte < 255; byte += 1) {
+    const boundary = toBits((byte + 0.5) / 255);
+    for (const delta of [-1, 0, 1]) {
+      const x = fromBits(boundary + delta);
+      comparePalette([x, x, x, x], 1, 1, (byte << 24) | 0xabcdef, byte);
+    }
+  }
+  for (let alpha = 0; alpha <= 255; alpha += 1) {
+    comparePacked("color_blend_opaque", [0x12345678, (alpha << 24) | 0xabcdef],
+      [0x12345678, (alpha << 24) | 0xabcdef]);
+  }
+  for (let i = 0; i < 4096; i += 1) {
+    const randomChannel = () => i % 2 === 0 ? randomFloat() : toBits(randomFloat()) / 0xffffffff;
+    const rgba = Array.from({ length: 4 }, randomChannel);
+    const packed = toBits(randomFloat());
+    const source = toBits(randomFloat());
+    comparePalette(rgba, randomChannel(), randomChannel(), packed, i);
+    comparePacked("color_blend_opaque", [packed, source], [packed, source]);
+  }
+  for (const [name, { id, count }] of packedCounts) {
+    console.log(`OK: WAT ${id} (${name}), ${count} warna terkemas identik bit demi bit.`);
+  }
+}
 
 assert.equal(wasmExports.geom_signed_to_unit(-1), 0);
 assert.equal(wasmExports.geom_signed_to_unit(1), 1);
@@ -130,5 +869,5 @@ assert.ok(
 );
 
 console.log(
-  `OK: ${scripts.length} skrip Lua identik, geometri cocok, dan ${rounds} ronde UNO selesai.`,
+  `OK: ${scripts.length} skrip Lua identik, regresi geometri dan warna lolos, dan ${rounds} ronde UNO selesai.`,
 );

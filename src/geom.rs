@@ -28,6 +28,252 @@ pub fn rect_overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
     b[3] > a[1]
 }
 
+/// Fungsi WASM asli `3282`: geser batas persegi panjang di tempat.
+///
+/// # Safety
+/// `rect` menunjuk ke 16 byte yang valid untuk dibaca dan ditulis, dan
+/// `delta` menunjuk ke 8 byte yang valid untuk dibaca. Semua byte masukan
+/// harus terinisialisasi. Kedua area boleh tumpang tindih dan tidak harus
+/// sejajar, tetapi tidak boleh diakses secara bersamaan dari thread lain.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn translate_rect_in_place(rect: *mut f32, delta: *const f32) {
+    // Muat ulang delta pada setiap langkah: penulisan sebelumnya bisa mengubahnya.
+    for (bound, axis) in [(0, 0), (2, 0), (1, 1), (3, 1)] {
+        // SAFETY: Semua offset berada dalam rentang yang dijamin pemanggil.
+        unsafe {
+            let shift = delta.add(axis).read_unaligned();
+            let slot = rect.add(bound);
+            slot.write_unaligned(shift + slot.read_unaligned());
+        }
+    }
+}
+
+/// Fungsi WASM asli `764`: ubah `[x, y, lebar, tinggi]` menjadi batas persegi panjang.
+///
+/// # Safety
+/// `bounds` harus valid untuk ditulis dan `xywh` valid serta terinisialisasi
+/// untuk dibaca, masing-masing 16 byte. Rentang boleh tidak sejajar dan
+/// bertumpang tindih, tetapi tidak boleh diakses bersamaan dari thread lain.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn rect_from_xywh(bounds: *mut f32, xywh: *const f32) {
+    // SAFETY: Rentang mencakup semua slot; penulisan bisa mengubah masukan berikutnya.
+    unsafe {
+        let x = xywh.read_unaligned();
+        bounds.write_unaligned(x);
+        let y = xywh.add(1).read_unaligned();
+        bounds.add(1).write_unaligned(y);
+        bounds
+            .add(2)
+            .write_unaligned(x + xywh.add(2).read_unaligned());
+        bounds
+            .add(3)
+            .write_unaligned(y + xywh.add(3).read_unaligned());
+    }
+}
+
+// SAFETY: Pemanggil menjamin 16 byte keluaran dan semua slot masukan valid.
+#[cfg(any(test, target_arch = "wasm32"))]
+unsafe fn rect_from_split_xywh<const XY: usize, const WH: usize>(
+    bounds: *mut f32,
+    record: *const f32,
+) {
+    // SAFETY: Semua masukan dibaca sebelum store pertama, termasuk jika beralias.
+    unsafe {
+        let width = record.add(WH).read_unaligned();
+        let height = record.add(WH + 1).read_unaligned();
+        let x = record.add(XY).read_unaligned();
+        let y = record.add(XY + 1).read_unaligned();
+        bounds.add(1).write_unaligned(y);
+        bounds.write_unaligned(x);
+        bounds.add(3).write_unaligned(y + height);
+        bounds.add(2).write_unaligned(x + width);
+    }
+}
+
+/// WASM `669`: posisi pada byte 4 dan 8; ukuran pada byte 44 dan 48.
+///
+/// # Safety
+/// `bounds` valid untuk 16 byte tulis dan `record` valid serta terinisialisasi
+/// untuk 52 byte baca. Alamat boleh tidak sejajar dan beralias, tanpa akses serentak.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn rect_from_record_669(bounds: *mut f32, record: *const f32) {
+    // SAFETY: Slot 1, 2, 11, dan 12 tercakup dalam rentang masukan.
+    unsafe { rect_from_split_xywh::<1, 11>(bounds, record) }
+}
+
+/// WASM `2719`: persegi 16×16 dari posisi pada byte 4 dan 8.
+///
+/// # Safety
+/// `bounds` valid untuk 16 byte tulis dan `record` valid serta terinisialisasi
+/// untuk 12 byte baca. Alamat boleh tidak sejajar dan beralias, tanpa akses serentak.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn rect_square16_from_record(bounds: *mut f32, record: *const f32) {
+    // SAFETY: Semua slot valid. Store x dapat menimpa y sebelum dibaca.
+    unsafe {
+        let x = record.add(1).read_unaligned();
+        bounds.write_unaligned(x);
+        let y = record.add(2).read_unaligned();
+        bounds.add(2).write_unaligned(x + 16.0);
+        bounds.add(1).write_unaligned(y);
+        bounds.add(3).write_unaligned(y + 16.0);
+    }
+}
+
+/// WASM `2726`: posisi pada byte 28 dan 32; ukuran pada byte 36 dan 40.
+///
+/// # Safety
+/// `bounds` valid untuk 16 byte tulis dan `record` valid serta terinisialisasi
+/// untuk 44 byte baca. Alamat boleh tidak sejajar dan beralias, tanpa akses serentak.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn rect_from_record_2726(bounds: *mut f32, record: *const f32) {
+    // SAFETY: Slot 7–10 tercakup dalam rentang masukan.
+    unsafe { rect_from_split_xywh::<7, 9>(bounds, record) }
+}
+
+/// Fungsi WASM asli `1431`: kurangi batas kiri/atas dan tambah batas kanan/bawah
+/// dengan margin masing-masing. Margin negatif memperkecil sisi terkait.
+///
+/// # Safety
+/// `bounds` harus valid untuk dibaca dan ditulis, `margins` valid untuk dibaca,
+/// dan kedua rentang 16 byte harus terinisialisasi. Rentang boleh tidak sejajar
+/// dan bertumpang tindih, tetapi tidak boleh diakses bersamaan dari thread lain.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn rect_expand(bounds: *mut f32, margins: *const f32) {
+    // SAFETY: Semua offset valid; pertahankan urutan kiri, kanan, atas, bawah.
+    unsafe {
+        for i in [0, 2, 1, 3] {
+            let slot = bounds.add(i);
+            let margin = margins.add(i);
+            slot.write_unaligned(if i < 2 {
+                slot.read_unaligned() - margin.read_unaligned()
+            } else {
+                margin.read_unaligned() + slot.read_unaligned()
+            });
+        }
+    }
+}
+
+/// Fungsi WASM asli `6162`: tulis `[kanan - kiri, bawah - atas]`.
+/// Empat batas berada setelah dua slot awal pada rekaman masukan.
+///
+/// # Safety
+/// `size` harus valid untuk ditulis (8 byte), dan `record` harus valid untuk
+/// dibaca (24 byte, dengan batas terinisialisasi). Rentang boleh tidak sejajar
+/// dan bertumpang tindih, tetapi tidak boleh diakses bersamaan dari thread lain.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn rect_record_size(size: *mut f32, record: *const f32) {
+    // SAFETY: Semua offset valid; WAT membaca keempat batas sebelum menulis tinggi lalu lebar.
+    unsafe {
+        let left = record.add(2).read_unaligned();
+        let right = record.add(4).read_unaligned();
+        let bottom = record.add(5).read_unaligned();
+        let top = record.add(3).read_unaligned();
+        size.add(1).write_unaligned(bottom - top);
+        size.write_unaligned(right - left);
+    }
+}
+
+/// Fungsi WASM asli `775`: ubah ukuran `[lebar, tinggi]` menjadi offset jangkar.
+/// Mode di luar 1–8 menghasilkan dua nol positif.
+///
+/// # Safety
+/// `out` harus valid untuk ditulis dan `size` valid serta terinisialisasi
+/// untuk dibaca, masing-masing 8 byte. Rentang boleh tidak sejajar dan
+/// bertumpang tindih, tanpa akses serentak dari thread lain.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn layout_anchor_offset(out: *mut f32, size: *const f32, mode: u32) {
+    // SAFETY: Kedua rentang valid. Urutan baca/tulis mengikuti WAT untuk alias parsial.
+    unsafe {
+        let out_y = out.add(1);
+        let height = size.add(1);
+        match mode {
+            1 | 3 | 5 => {
+                let width = size.read_unaligned();
+                out_y.write_unaligned(if mode == 1 {
+                    height.read_unaligned() * 0.5
+                } else {
+                    0.0
+                });
+                out.write_unaligned(if mode == 3 { width } else { width * 0.5 });
+            }
+            2 | 4 | 7 => {
+                out.write_unaligned(match mode {
+                    2 => size.read_unaligned() * 0.5,
+                    7 => size.read_unaligned(),
+                    _ => 0.0,
+                });
+                out_y.write_unaligned(height.read_unaligned());
+            }
+            6 | 8 => {
+                let y = height.read_unaligned();
+                out.write_unaligned(if mode == 8 {
+                    size.read_unaligned()
+                } else {
+                    0.0
+                });
+                out_y.write_unaligned(y * 0.5);
+            }
+            _ => out.cast::<[f32; 2]>().write_unaligned([0.0; 2]),
+        }
+    }
+}
+
+/// Fungsi WASM asli `1832`: perluas `[kiri, atas, kanan, bawah]` secara simetris.
+/// Aritmetika mengikuti semantik `i32` WebAssembly, termasuk saat overflow.
+#[must_use]
+pub fn layout_rect_i32_expand([left, top, right, bottom]: [i32; 4], dx: i32, dy: i32) -> [i32; 4] {
+    [
+        left.wrapping_sub(dx),
+        top.wrapping_sub(dy),
+        right.wrapping_add(dx),
+        bottom.wrapping_add(dy),
+    ]
+}
+
+/// Fungsi WASM asli `1833`: geser `[kiri, atas, kanan, bawah]` dengan `(dx, dy)`.
+#[must_use]
+pub fn layout_rect_i32_translate(
+    [left, top, right, bottom]: [i32; 4],
+    dx: i32,
+    dy: i32,
+) -> [i32; 4] {
+    [
+        left.wrapping_add(dx),
+        top.wrapping_add(dy),
+        right.wrapping_add(dx),
+        bottom.wrapping_add(dy),
+    ]
+}
+
+// `as i32` mengikuti i32.trunc_sat_f32_s: potong ke arah nol, dengan saturasi.
+fn quantized_pixels(value: f32, extent: i32) -> f32 {
+    ((value * extent as f32) as i32) as f32
+}
+
+/// WASM `4043`: kuantisasi dengan lebar piksel, lalu bagi dengan 320.
+#[must_use]
+pub fn quantize_x_320(value: f32, width: i32) -> f32 {
+    quantized_pixels(value, width) / 320.0
+}
+
+/// WASM `4044`: kuantisasi dengan tinggi piksel, lalu bagi dengan 480.
+#[must_use]
+pub fn quantize_y_480(value: f32, height: i32) -> f32 {
+    quantized_pixels(value, height) / 480.0
+}
+
+/// WASM `4046`: kuantisasi dengan lebar piksel, lalu bagi dengan 768.
+#[must_use]
+pub fn quantize_x_768(value: f32, width: i32) -> f32 {
+    quantized_pixels(value, width) / 768.0
+}
+
+/// WASM `4047`: kuantisasi dengan tinggi piksel, lalu kalikan dengan 2⁻¹⁰.
+#[must_use]
+pub fn quantize_y_1024(value: f32, height: i32) -> f32 {
+    quantized_pixels(value, height) * 0.000_976_562_5
+}
+
 /// Fungsi WASM asli `4872`: memetakan `[-1, 1]` ke `[0, 1]`.
 ///
 /// Nilai di luar rentang tidak dijepit.
@@ -60,9 +306,239 @@ pub fn cos_kernel(x: f64) -> f32 {
     (high + low) as f32
 }
 
+// Empat kelompok f32 di segmen data 21, alamat 387984–388047.
+const ATAN2_BOTH_INFINITE: [u32; 4] = [0x3f49_0fdb, 0xbf49_0fdb, 0x4016_cbe4, 0xc016_cbe4];
+const ATAN2_X_INFINITE: [u32; 4] = [0, 0x8000_0000, 0x4049_0fdb, 0xc049_0fdb];
+const ATAN_HI: [u32; 4] = [0x3eed_6338, 0x3f49_0fda, 0x3f7b_985e, 0x3fc9_0fda];
+const ATAN_LO: [u32; 4] = [0x31ac_3769, 0x3322_2168, 0x3314_0fb4, 0x33a2_2168];
+const F32_ABS: u32 = 0x7fff_ffff;
+const F32_INF: u32 = 0x7f80_0000;
+
+// Fungsi WASM asli `2656`: reduksi argumen dan polinomial atanf dalam f32.
+fn atanf(mut x: f32) -> f32 {
+    let bits = x.to_bits();
+    let abs = bits & F32_ABS;
+    if abs >= 0x4c80_0000 {
+        return if abs > F32_INF {
+            x
+        } else {
+            f32::from_bits(ATAN_HI[3]).copysign(x)
+        };
+    }
+    if abs < 0x3980_0000 {
+        return x;
+    }
+
+    let region = if abs < 0x3ee0_0000 {
+        None
+    } else {
+        x = x.abs();
+        Some(if abs < 0x3f30_0000 {
+            x = ((x + x) + -1.0) / (x + 2.0);
+            0
+        } else if abs < 0x3f98_0000 {
+            x = (x + -1.0) / (x + 1.0);
+            1
+        } else if abs < 0x401c_0000 {
+            x = (x + -1.5) / (x * 1.5 + 1.0);
+            2
+        } else {
+            x = -1.0 / x;
+            3
+        })
+    };
+
+    let z = x * x;
+    let w = z * z;
+    let even = w * (w * f32::from_bits(0xbdda_1247) + f32::from_bits(0xbe4c_ca98));
+    let odd = z
+        * (w * (w * f32::from_bits(0x3d7c_ac25) + f32::from_bits(0x3e11_f50d))
+            + f32::from_bits(0x3eaa_aaa9));
+    let correction = x * (even + odd);
+    match region {
+        None => x - correction,
+        Some(i) => {
+            let angle =
+                f32::from_bits(ATAN_HI[i]) - ((correction - f32::from_bits(ATAN_LO[i])) - x);
+            if bits >> 31 == 0 { angle } else { -angle }
+        }
+    }
+}
+
+/// Fungsi WASM asli `538`: sudut `(x, y)` dalam radian, dengan argumen `(y, x)`.
+#[must_use]
+pub fn atan2f(y: f32, x: f32) -> f32 {
+    use core::f32::consts::{FRAC_PI_2, PI};
+
+    const RATIO_CUTOFF: u32 = 0x0d00_0000;
+    const PI_CORRECTION: f32 = f32::from_bits(0x33bb_bd2e);
+    let xb = x.to_bits();
+    let yb = y.to_bits();
+    let ax = xb & F32_ABS;
+    let ay = yb & F32_ABS;
+    if ax > F32_INF || ay > F32_INF {
+        return y + x;
+    }
+    if xb == 1.0_f32.to_bits() {
+        return atanf(y);
+    }
+
+    let quadrant = ((xb >> 31) * 2 + (yb >> 31)) as usize;
+    if ay == 0 {
+        return match quadrant {
+            2 => PI,
+            3 => -PI,
+            _ => y,
+        };
+    }
+    if ax == F32_INF {
+        let table = if ay == F32_INF {
+            ATAN2_BOTH_INFINITE
+        } else {
+            ATAN2_X_INFINITE
+        };
+        return f32::from_bits(table[quadrant]);
+    }
+    if ax == 0 || ay == F32_INF || ax + RATIO_CUTOFF < ay {
+        return FRAC_PI_2.copysign(y);
+    }
+    let z = if quadrant >= 2 && ay + RATIO_CUTOFF < ax {
+        0.0
+    } else {
+        atanf((y / x).abs())
+    };
+    match quadrant {
+        0 => z,
+        1 => -z,
+        2 => PI - (z + PI_CORRECTION),
+        _ => (z + PI_CORRECTION) + -PI,
+    }
+}
+
+/// Fungsi WASM asli `441`: sudut dalam derajat dari titik `b` menuju `a`.
+#[must_use]
+pub fn vec2_angle_degrees(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    (atan2f(ay - by, ax - bx) * 180.0) / core::f32::consts::PI
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coordinate_quantization_truncates_before_normalization() {
+        assert_eq!(quantize_x_320(0.75, 10), 7.0 / 320.0);
+        assert_eq!(quantize_y_480(-0.75, 10), -7.0 / 480.0);
+        assert_eq!(quantize_x_768(0.75, -10), -7.0 / 768.0);
+        assert_eq!(quantize_y_1024(-0.75, -10), 7.0 / 1024.0);
+    }
+
+    #[test]
+    fn coordinate_quantization_saturates_and_maps_nan_to_positive_zero() {
+        assert_eq!(quantize_x_320(f32::INFINITY, 1), 2_147_483_648.0 / 320.0);
+        assert_eq!(quantize_y_480(f32::MAX, -2), -2_147_483_648.0 / 480.0);
+        assert_eq!(quantize_x_768(f32::NAN, 1).to_bits(), 0);
+        assert_eq!(quantize_y_1024(-0.25, 1).to_bits(), 0);
+    }
+
+    #[test]
+    fn split_rect_records_preserve_inputs_when_output_aliases_them() {
+        for (build, xy, wh) in [
+            (
+                rect_from_record_669 as unsafe fn(*mut f32, *const f32),
+                1,
+                11,
+            ),
+            (rect_from_record_2726, 7, 9),
+        ] {
+            let mut record = [99.0_f32; 16];
+            record[xy..xy + 2].copy_from_slice(&[-0.0, -2.0]);
+            record[wh..wh + 2].copy_from_slice(&[5.0, -3.0]);
+            let ptr = record.as_mut_ptr();
+            // Keluaran menimpa slot ukuran, tetapi ukuran sudah dibaca.
+            unsafe { build(ptr.add(wh), ptr) };
+            assert_eq!(&record[wh..wh + 4], &[-0.0, -2.0, 5.0, -5.0]);
+            assert_eq!(record[wh].to_bits(), (-0.0_f32).to_bits());
+        }
+    }
+
+    #[test]
+    fn square_record_reads_y_after_storing_x() {
+        let mut record = [99.0, 3.0, -5.0, 0.0, 0.0, 0.0];
+        let ptr = record.as_mut_ptr();
+        unsafe { rect_square16_from_record(ptr.add(2), ptr) };
+        assert_eq!(&record[2..], &[3.0, 3.0, 19.0, 19.0]);
+    }
+
+    #[test]
+    fn translation_reloads_delta_when_it_aliases_the_rectangle() {
+        let mut rect = [1.0_f32, 2.0, 7.0, 8.0];
+        let ptr = rect.as_mut_ptr();
+        // Kedua rentang menunjuk ke array yang sama; fungsi tidak membuat referensi.
+        unsafe { translate_rect_in_place(ptr, ptr) };
+        assert_eq!(rect, [2.0, 4.0, 9.0, 12.0]);
+    }
+
+    #[test]
+    fn xywh_conversion_observes_partial_aliasing() {
+        let mut values = [2.0_f32, 3.0, 7.0, 11.0, 0.0];
+        let ptr = values.as_mut_ptr();
+        // Kedua rentang berada di array; keluaran bergeser satu slot.
+        unsafe { rect_from_xywh(ptr.add(1), ptr) };
+        assert_eq!(values, [2.0, 2.0, 2.0, 4.0, 6.0]);
+    }
+
+    #[test]
+    fn expand_reads_margins_in_wat_order() {
+        let mut values = [2.0_f32, 5.0, 11.0, 17.0, 23.0];
+        let ptr = values.as_mut_ptr();
+        // Margin kanan membaca nilai atas sebelum nilai atas ditulis ulang.
+        unsafe { rect_expand(ptr.add(1), ptr) };
+        assert_eq!(values, [2.0, 3.0, 8.0, 28.0, 51.0]);
+    }
+
+    #[test]
+    fn record_size_keeps_signed_extents_even_when_output_overwrites_right() {
+        let mut record = [99.0_f32, 98.0, 8.0, -2.0, 3.0, 5.0];
+        let ptr = record.as_mut_ptr();
+        // Penulisan tinggi menimpa batas kanan yang sudah dibaca.
+        unsafe { rect_record_size(ptr.add(3), ptr) };
+        assert_eq!(record, [99.0, 98.0, 8.0, -5.0, 7.0, 5.0]);
+    }
+
+    #[test]
+    fn anchor_mode_controls_when_aliased_height_is_read() {
+        let size = [8.0, -0.0];
+        let mut out = [1.0; 2];
+        unsafe { layout_anchor_offset(out.as_mut_ptr(), size.as_ptr(), 1) };
+        assert_eq!(
+            out.map(f32::to_bits),
+            [4.0_f32.to_bits(), (-0.0_f32).to_bits()]
+        );
+
+        let mut values = [8.0, 12.0, 0.0];
+        let ptr = values.as_mut_ptr();
+        unsafe { layout_anchor_offset(ptr.add(1), ptr, 2) };
+        assert_eq!(values, [8.0, 4.0, 4.0]);
+
+        let mut values = [8.0, 12.0, 0.0];
+        let ptr = values.as_mut_ptr();
+        unsafe { layout_anchor_offset(ptr.add(1), ptr, 8) };
+        assert_eq!(values, [8.0, 8.0, 6.0]);
+    }
+
+    #[test]
+    fn integer_layout_wraps_bounds_instead_of_clamping() {
+        let bounds = [i32::MIN, 3, i32::MAX, 5];
+        assert_eq!(
+            layout_rect_i32_expand(bounds, 1, -2),
+            [i32::MAX, 5, i32::MIN, 3]
+        );
+        assert_eq!(
+            layout_rect_i32_translate(bounds, 1, -2),
+            [i32::MIN + 1, 1, i32::MIN, 3]
+        );
+    }
 
     #[test]
     fn length_matches_pythagoras() {
@@ -103,6 +579,48 @@ mod tests {
             [0.0, 0.0, 10.0, 10.0],
             [1.0, 10.0, 9.0, 11.0]
         ));
+    }
+
+    #[test]
+    fn atan2f_preserves_signed_zero_and_negative_axis() {
+        for (y, x, bits) in [
+            (0.0, 0.0, 0),
+            (-0.0, 0.0, 0x8000_0000),
+            (0.0, -0.0, 0x4049_0fdb),
+            (-0.0, -0.0, 0xc049_0fdb),
+            (-1.0, f32::INFINITY, 0x8000_0000),
+            (f32::from_bits(1), -1.0, 0x4049_0fdb),
+        ] {
+            assert_eq!(atan2f(y, x).to_bits(), bits);
+        }
+    }
+
+    #[test]
+    fn atan2f_keeps_original_quadrants_and_distinct_saturation_paths() {
+        for (y, x, bits) in [
+            (1.0, 1.0, 0x3f49_0fdb),
+            (-1.0, 1.0, 0xbf49_0fdb),
+            (1.0, -1.0, 0x4016_cbe4),
+            (-1.0, -1.0, 0xc016_cbe4),
+            (f32::INFINITY, 1.0, 0x3fc9_0fda),
+            (f32::INFINITY, 2.0, 0x3fc9_0fdb),
+            (-f32::INFINITY, -f32::INFINITY, 0xc016_cbe4),
+        ] {
+            assert_eq!(atan2f(y, x).to_bits(), bits);
+        }
+        assert!(atan2f(f32::NAN, 1.0).is_nan());
+        assert!(atan2f(1.0, f32::NAN).is_nan());
+    }
+
+    #[test]
+    fn angle_degrees_uses_b_to_a_and_keeps_signed_zero() {
+        assert_eq!(vec2_angle_degrees(3.0, 4.0, 3.0, 2.0), 90.0);
+        assert_eq!(vec2_angle_degrees(3.0, 2.0, 3.0, 4.0), -90.0);
+        assert_eq!(vec2_angle_degrees(3.0, 4.0, 5.0, 4.0), 180.0);
+        assert_eq!(
+            vec2_angle_degrees(1.0, -0.0, 0.0, 0.0).to_bits(),
+            0x8000_0000
+        );
     }
 
     #[test]

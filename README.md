@@ -67,6 +67,32 @@ modul asli. Jadi hasil komputasinya setara, tetapi bentuk pemanggilannya beda.
 | `uno_action(action, index, color, announced)` | jalankan satu aksi |
 | `uno_read(field, index)` | baca keadaan permainan |
 
+### ABI warna render
+
+Semua kanal dan faktor skala bertipe `f32`. Warna terkemas bertipe `i32`
+(bit `0xAABBGGRR`, tanpa tanda di Rust; gunakan `>>> 0` di JavaScript).
+
+| WAT asli | Ekspor Rust/WASM | Perbedaan ABI dan perilaku |
+|---|---|---|
+| `945` (166077–166204) | `color_hsv_to_rgb(h, s, v, r_ptr, g_ptr, b_ptr)` | Tiga alamat keluaran tetap terpisah. Setiap rentang 4 byte harus berada dalam area kerja 16 byte dari `color_hsv_buffer()`. Alamat tak sejajar dan alias didukung; dengan `s == ±0` urutan tulis B, G, R, selain itu R, G, B. Alamat tidak valid memicu trap sebelum penulisan apa pun. |
+| `946` (166205–166287) | `color_pack_rgba(r, g, b, a)` | Empat kanal langsung menggantikan penunjuk RGBA. Kanal dibatasi ke [0, 1], lalu dikuantisasi dengan `× 255 + 0.5` dan trunkasi; NaN menjadi 0. |
+| `3056` (859742–859798) | `color_blend_opaque(destination, source)` | ABI tetap dua warna terkemas. RGB sumber dipakai hanya saat alpha sumber 255; selain itu RGB tujuan dipakai. Alpha keluaran selalu 255. |
+| `1031` (194249–194335) | `color_pack_rgba_scaled(r, g, b, a, alpha_scale)` | Penunjuk diganti kanal langsung. Skala alpha diberikan eksplisit dan diterapkan sebelum kuantisasi. |
+| `3034` (850978–851004) | `color_scale_packed_alpha(packed, alpha_scale)` | Skala alpha eksplisit. Skala ≥ 1 mempertahankan warna; selain itu alpha dikalikan dan ditrunkasi tanpa pembulatan. |
+| `454` (34604–34706) | `color_pack_palette_color(r, g, b, a, opacity, alpha_scale)` | Pemanggil memilih entri palet dan mengirim kanal RGBA langsung. Alpha dikalikan dengan hasil `opacity * alpha_scale` sebelum kuantisasi. |
+
+`alpha_scale` menggantikan `f32` di `state + 2956` (WAT membaca penunjuk
+state dari alamat `441888`). Untuk `454`, entri yang dipilih WAT berada di
+`state + 3196 + 16 * index`. ABI Rust tidak membaca layout state itu atau
+melakukan pengindeksan palet. Logika warna murni tersedia di `src/color.rs`.
+
+Untuk uji diferensial yang mengeksekusi keenam badan fungsi dari WAT asli
+(diperlukan `wat2wasm` dari WABT), jalankan setelah build WASM:
+
+```bash
+node scripts/verify-wasm.mjs --original-wat ../decompiled/regrowtopia.wat
+```
+
 ## Prinsip pengerjaan
 
 - **Sedikit demi sedikit.** Satu bagian selesai, diuji, baru lanjut.

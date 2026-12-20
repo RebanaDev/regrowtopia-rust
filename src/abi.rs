@@ -1,12 +1,15 @@
 //! Antarmuka WebAssembly yang diekspor dari modul Rust.
 //!
-//! Ekspor vektor dan persegi panjang menerima koordinat langsung, bukan
-//! alamat memori seperti fungsi asli. Kernel trigonometri mempertahankan
-//! tanda tangan asli `(f64) -> f32`.
+//! Ekspor panjang, jarak, dan tumpang tindih menerima koordinat langsung.
+//! Translasi persegi panjang dan kernel trigonometri mempertahankan tanda
+//! tangan WASM masing-masing.
 
 use crate::geom::{
-    cos_kernel, rect_overlaps, signed_to_unit, sin_kernel, vec2_distance, vec2_length,
+    atan2f, cos_kernel, rect_expand, rect_from_xywh, rect_overlaps, rect_record_size,
+    signed_to_unit, sin_kernel, translate_rect_in_place, vec2_angle_degrees, vec2_distance,
+    vec2_length,
 };
+use crate::mat4::{self, Mat4};
 use crate::uno::{COLORS, Card, Kind, Phase, Player, Uno};
 use std::cell::RefCell;
 
@@ -18,6 +21,17 @@ pub extern "C" fn geom_vec2_length(x: f32, y: f32) -> f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_vec2_distance(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     vec2_distance(ax, ay, bx, by)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_atan2f(y: f32, x: f32) -> f32 {
+    atan2f(y, x)
+}
+
+/// Seperti ekspor jarak, sudut menerima koordinat langsung, bukan penunjuk.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_vec2_angle_degrees(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    vec2_angle_degrees(ax, ay, bx, by)
 }
 
 #[unsafe(no_mangle)]
@@ -37,6 +51,211 @@ pub extern "C" fn geom_rect_overlaps(
     ))
 }
 
+const TRANSLATE_CAPACITY: usize = 32;
+static mut TRANSLATE_BUFFER: [u8; TRANSLATE_CAPACITY] = [0; TRANSLATE_CAPACITY];
+
+/// Alamat awal 32 byte area kerja bersama untuk operasi persegi panjang.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_rect_translate_buffer() -> usize {
+    (&raw mut TRANSLATE_BUFFER).addr()
+}
+
+fn rect_workspace_ptr(address: usize, len: usize) -> *mut f32 {
+    rect_buffer_ptr(&raw mut TRANSLATE_BUFFER, address, len)
+}
+
+fn rect_buffer_ptr<const N: usize>(buffer: *mut [u8; N], address: usize, len: usize) -> *mut f32 {
+    let buffer = buffer.cast::<u8>();
+    match address.checked_sub(buffer.addr()) {
+        Some(offset) if offset <= N - len => buffer.wrapping_add(offset).cast(),
+        _ => core::arch::wasm32::unreachable(),
+    }
+}
+
+const RECT_RECORD_CAPACITY: usize = 80;
+static mut RECT_RECORD_BUFFER: [u8; RECT_RECORD_CAPACITY] = [0; RECT_RECORD_CAPACITY];
+
+/// Area kerja 80 byte untuk pembentuk batas dari rekaman; terpisah dari area translasi.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_rect_record_buffer() -> usize {
+    (&raw mut RECT_RECORD_BUFFER).addr()
+}
+
+fn rect_record_ptr(address: usize, len: usize) -> *mut f32 {
+    rect_buffer_ptr(&raw mut RECT_RECORD_BUFFER, address, len)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_rect_from_record_669(bounds: usize, record: usize) {
+    let bounds = rect_record_ptr(bounds, 16);
+    let record = rect_record_ptr(record, 52);
+    // SAFETY: Kedua rentang diperiksa sebelum ada penulisan.
+    unsafe { crate::geom::rect_from_record_669(bounds, record) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_rect_square16_from_record(bounds: usize, record: usize) {
+    let bounds = rect_record_ptr(bounds, 16);
+    let record = rect_record_ptr(record, 12);
+    // SAFETY: Kedua rentang diperiksa sebelum ada penulisan.
+    unsafe { crate::geom::rect_square16_from_record(bounds, record) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_rect_from_record_2726(bounds: usize, record: usize) {
+    let bounds = rect_record_ptr(bounds, 16);
+    let record = rect_record_ptr(record, 44);
+    // SAFETY: Kedua rentang diperiksa sebelum ada penulisan.
+    unsafe { crate::geom::rect_from_record_2726(bounds, record) }
+}
+
+/// Geser persegi panjang di tempat. Kedua alamat boleh bertumpang tindih
+/// di dalam area kerja; alamat di luar area tersebut memicu trap.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_rect_translate(rect: usize, delta: usize) {
+    let rect = rect_workspace_ptr(rect, 16);
+    let delta = rect_workspace_ptr(delta, 8);
+    // SAFETY: Kedua rentang sudah diperiksa dan area kerja terinisialisasi.
+    unsafe { translate_rect_in_place(rect, delta) }
+}
+
+/// Tulis batas dari `[x, y, lebar, tinggi]`; kedua alamat menggunakan area kerja.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_rect_from_xywh(bounds: usize, xywh: usize) {
+    let bounds = rect_workspace_ptr(bounds, 16);
+    let xywh = rect_workspace_ptr(xywh, 16);
+    // SAFETY: Kedua rentang sudah diperiksa dan area kerja terinisialisasi.
+    unsafe { rect_from_xywh(bounds, xywh) }
+}
+
+/// Perluas batas di tempat; kedua alamat menggunakan area kerja.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_rect_expand(bounds: usize, margins: usize) {
+    let bounds = rect_workspace_ptr(bounds, 16);
+    let margins = rect_workspace_ptr(margins, 16);
+    // SAFETY: Kedua rentang sudah diperiksa dan area kerja terinisialisasi.
+    unsafe { rect_expand(bounds, margins) }
+}
+
+/// Tulis lebar dan tinggi dari rekaman enam slot; kedua alamat menggunakan area kerja.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_rect_record_size(size: usize, record: usize) {
+    let size = rect_workspace_ptr(size, 8);
+    let record = rect_workspace_ptr(record, 24);
+    // SAFETY: Kedua rentang sudah diperiksa dan area kerja terinisialisasi.
+    unsafe { rect_record_size(size, record) }
+}
+
+/// Tulis offset jangkar; ukuran dan keluaran memakai area kerja persegi panjang.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_layout_anchor_offset(out: usize, size: usize, mode: u32) {
+    let out = rect_workspace_ptr(out, 8);
+    let size = rect_workspace_ptr(size, 8);
+    // SAFETY: Kedua rentang sudah diperiksa dan area kerja terinisialisasi.
+    unsafe { crate::geom::layout_anchor_offset(out, size, mode) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_layout_rect_i32_expand(bounds: usize, dx: i32, dy: i32) {
+    let bounds = rect_workspace_ptr(bounds, 16).cast::<[i32; 4]>();
+    // SAFETY: Rentang valid dan terinisialisasi, tetapi alamat boleh tidak sejajar.
+    unsafe {
+        bounds.write_unaligned(crate::geom::layout_rect_i32_expand(
+            bounds.read_unaligned(),
+            dx,
+            dy,
+        ));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_layout_rect_i32_translate(bounds: usize, dx: i32, dy: i32) {
+    let bounds = rect_workspace_ptr(bounds, 16).cast::<[i32; 4]>();
+    // SAFETY: Rentang valid dan terinisialisasi, tetapi alamat boleh tidak sejajar.
+    unsafe {
+        bounds.write_unaligned(crate::geom::layout_rect_i32_translate(
+            bounds.read_unaligned(),
+            dx,
+            dy,
+        ));
+    }
+}
+
+const MAT4_CAPACITY: usize = 128;
+static mut MAT4_BUFFER: [u8; MAT4_CAPACITY] = [0; MAT4_CAPACITY];
+
+/// Alamat awal area kerja 128 byte untuk operasi matriks dan titik.
+/// Semua alamat pada ekspor `geom_mat4_*` harus berada di area ini.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_mat4_buffer() -> usize {
+    (&raw mut MAT4_BUFFER).addr()
+}
+
+fn mat4_workspace_ptr<T>(address: usize) -> *mut T {
+    let buffer = (&raw mut MAT4_BUFFER).cast::<u8>();
+    match address.checked_sub(buffer.addr()) {
+        Some(offset) if offset <= MAT4_CAPACITY - size_of::<T>() => {
+            buffer.wrapping_add(offset).cast()
+        }
+        _ => core::arch::wasm32::unreachable(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_mat4_zero(out: usize) {
+    let out = mat4_workspace_ptr::<Mat4>(out);
+    // SAFETY: Rentang sudah diperiksa; alamat tidak harus sejajar.
+    unsafe { out.write_unaligned(mat4::zero()) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_mat4_translation_2d(out: usize, x: f32, y: f32) {
+    let out = mat4_workspace_ptr::<Mat4>(out);
+    // SAFETY: Rentang sudah diperiksa; alamat tidak harus sejajar.
+    unsafe { out.write_unaligned(mat4::translation_2d(x, y)) }
+}
+
+/// Tulis `lhs × rhs` ke `lhs`; kedua rentang 64 byte boleh bertumpang tindih.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_mat4_multiply(lhs: usize, rhs: usize) {
+    let lhs = mat4_workspace_ptr::<Mat4>(lhs);
+    let rhs = mat4_workspace_ptr::<Mat4>(rhs);
+    // SAFETY: Kedua rentang diperiksa dan terinisialisasi. Salin masukan
+    // sebelum menulis agar alias total maupun parsial tetap didukung.
+    unsafe { lhs.write_unaligned(mat4::multiply(lhs.read_unaligned(), rhs.read_unaligned())) }
+}
+
+/// Proyeksikan titik 3D; ketiga rentang boleh bertumpang tindih.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_mat4_project_point(out: usize, matrix: usize, point: usize) {
+    let out = mat4_workspace_ptr::<[f32; 3]>(out);
+    let matrix = mat4_workspace_ptr::<Mat4>(matrix);
+    let point = mat4_workspace_ptr::<[f32; 3]>(point);
+    // SAFETY: Ketiga rentang sudah diperiksa dan area kerja terinisialisasi.
+    unsafe { mat4::project_point(out.cast(), matrix.cast(), point.cast()) }
+}
+
+// Dimensi diteruskan sebagai argumen, bukan dibaca dari memori global klien asli.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_quantize_x_320(value: f32, width: i32) -> f32 {
+    crate::geom::quantize_x_320(value, width)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_quantize_y_480(value: f32, height: i32) -> f32 {
+    crate::geom::quantize_y_480(value, height)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_quantize_x_768(value: f32, width: i32) -> f32 {
+    crate::geom::quantize_x_768(value, width)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_quantize_y_1024(value: f32, height: i32) -> f32 {
+    crate::geom::quantize_y_1024(value, height)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_signed_to_unit(x: f32) -> f32 {
     signed_to_unit(x)
@@ -50,6 +269,76 @@ pub extern "C" fn geom_sin_kernel(x: f64) -> f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_cos_kernel(x: f64) -> f32 {
     cos_kernel(x)
+}
+
+const COLOR_CAPACITY: usize = 16;
+static mut COLOR_BUFFER: [u8; COLOR_CAPACITY] = [0; COLOR_CAPACITY];
+
+/// Alamat awal area kerja untuk tiga alamat keluaran HSV.
+#[unsafe(no_mangle)]
+pub extern "C" fn color_hsv_buffer() -> usize {
+    (&raw mut COLOR_BUFFER).addr()
+}
+
+fn color_output_ptr(address: usize) -> *mut f32 {
+    let buffer = (&raw mut COLOR_BUFFER).cast::<u8>();
+    match address.checked_sub(buffer.addr()) {
+        Some(offset) if offset <= COLOR_CAPACITY - size_of::<f32>() => {
+            buffer.wrapping_add(offset).cast()
+        }
+        _ => core::arch::wasm32::unreachable(),
+    }
+}
+
+/// Ketiga keluaran boleh tak sejajar atau bertumpang tindih di area kerja.
+#[unsafe(no_mangle)]
+pub extern "C" fn color_hsv_to_rgb(h: f32, s: f32, v: f32, r: usize, g: usize, b: usize) {
+    let [r, g, b] = [r, g, b].map(color_output_ptr);
+    let [red, green, blue] = crate::color::hsv_to_rgb(h, s, v);
+    // SAFETY: Semua rentang telah diperiksa. Ikuti urutan store asli untuk alias.
+    unsafe {
+        if s == 0.0 {
+            b.write_unaligned(blue);
+            g.write_unaligned(green);
+            r.write_unaligned(red);
+        } else {
+            r.write_unaligned(red);
+            g.write_unaligned(green);
+            b.write_unaligned(blue);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn color_pack_rgba(r: f32, g: f32, b: f32, a: f32) -> u32 {
+    crate::color::pack_rgba([r, g, b, a])
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn color_blend_opaque(destination: u32, source: u32) -> u32 {
+    crate::color::blend_opaque(destination, source)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn color_pack_rgba_scaled(r: f32, g: f32, b: f32, a: f32, alpha_scale: f32) -> u32 {
+    crate::color::pack_rgba_scaled([r, g, b, a], alpha_scale)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn color_scale_packed_alpha(packed: u32, alpha_scale: f32) -> u32 {
+    crate::color::scale_packed_alpha(packed, alpha_scale)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn color_pack_palette_color(
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+    opacity: f32,
+    alpha_scale: f32,
+) -> u32 {
+    crate::color::pack_palette_color([r, g, b, a], opacity, alpha_scale)
 }
 
 /// Skrip Lua yang ditanam di dalam modul WASM.

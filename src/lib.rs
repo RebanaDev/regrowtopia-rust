@@ -1,12 +1,14 @@
 //! Reimplementasi klien ReGrowtopia (Growtopia) dalam Rust.
 //!
 //! Proyek ini memindahkan bagian-bagian modul WebAssembly asli ke Rust. Yang
-//! sudah dipindahkan adalah fungsi geometri murni dan aturan permainan kartu
-//! UNO yang diambil dari skrip Lua di `lua/proton_uno.lua`.
+//! sudah dipindahkan mencakup fungsi geometri, warna render, dan aturan
+//! permainan kartu UNO dari skrip Lua di `lua/proton_uno.lua`.
 //!
 //! Lihat `README.md` untuk status dan batasannya.
 
+pub mod color;
 pub mod geom;
+pub mod mat4;
 pub mod uno;
 
 #[cfg(target_arch = "wasm32")]
