@@ -53,12 +53,17 @@ const [tileBoundsId, tileBoundsName] = [1099, "geom_tile_set_grid_bounds"];
 const [tileAnchorId, tileAnchorName] = [1725, "geom_tile_render_anchor"];
 const [tileAdjustId, tileAdjustName] = [3239, "geom_tile_adjust_render_anchor"];
 const [tilePositionId, tilePositionName] = [2111, "geom_tile_render_position"];
+const tileRenderRecordName = "geom_tile_render_position_from_record";
+const tileRenderBufferName = "geom_tile_render_buffer";
+const tileRenderFields = [56, 60, 88, 92, 72, 76, 80, 84, 304, 308];
 
 const expected = [
   tileBoundsName,
   tileAnchorName,
   tileAdjustName,
   tilePositionName,
+  tileRenderRecordName,
+  tileRenderBufferName,
   ...tileFunctions.map(([, name]) => name),
   ...pointTransformFunctions.map(([, name]) => name),
   ...quantizationFunctions.map(([, name]) => name),
@@ -331,6 +336,54 @@ const tilePositionInputs = [8, 19, 2, -3, -31.5, 33.25, -0.5, 47, 1.25, 0.25];
     [dst, recordBytes.length - tilePositionSize + 1]]) {
     assert.throws(() => runTilePosition(d, s, 8, 1, 3, -4), WebAssembly.RuntimeError, tilePositionName);
     assert.deepEqual(recordBytes, before, tilePositionName);
+  }
+}
+
+const tileRenderRecordSize = 312;
+const tileRenderBase = wasmExports[tileRenderBufferName]();
+const tileRenderBytes = new Uint8Array(wasmExports.memory.buffer, tileRenderBase, 336);
+const tileRenderView = new DataView(tileRenderBytes.buffer, tileRenderBase, tileRenderBytes.length);
+const runTileRenderRecord = (dst, src, flags, metadataItem, active, dx, dy) =>
+  wasmExports[tileRenderRecordName](tileRenderBase + dst, tileRenderBase + src,
+    flags, metadataItem, active, dx, dy);
+const writeTileRenderRecord = (src, item, mode, flip) => {
+  tileRenderBytes.fill(0xa5);
+  tileRenderFields.forEach((offset, i) =>
+    tileRenderView.setFloat32(src + offset, tilePositionInputs[i], true));
+  tileRenderView.setInt32(src + 96, item, true);
+  tileRenderView.setUint8(src + 132, flip);
+  tileRenderView.setUint8(src + 277, mode);
+};
+{
+  const src = 1;
+  const dst = tileRenderBytes.length - 8;
+  // Kasus terarah: mode berubah dua arah, ID katalog tertimpa, dan skala dibaca ulang.
+  for (const [out, mode, flags, enableAnchor, result] of [
+    [dst, 1, 8, false, [14.5, 34]],
+    [src + 277, 1, 0, false, [10, 16]],
+    [src + 277, 0, 0, true, [14.5, 42]],
+    [src + 96, 1, 0, false, [17.5, 46]],
+    [src + 304, 0, 8, false, [10, -496]],
+    [src + 304, 1, 8, false, [32, -1302]],
+  ]) {
+    writeTileRenderRecord(src, 42, mode, 255);
+    if (enableAnchor) {
+      tileRenderView.setUint32(src + 56, 1, true);
+      tileRenderView.setUint32(src + 88, 0, true);
+    }
+    const bytes = tileRenderBytes.slice();
+    const view = new DataView(bytes.buffer);
+    result.forEach((value, i) => view.setFloat32(out + 4 * i, value, true));
+    runTileRenderRecord(out, src, flags, 42, 1, 3, -4);
+    assert.deepEqual(tileRenderBytes, bytes, `${tileRenderRecordName}: out=${out}, mode=${mode}`);
+  }
+  const before = tileRenderBytes.slice();
+  for (const [out, record] of [[-1, src], [dst + 1, src], [dst, -1],
+    [dst, tileRenderBytes.length - tileRenderRecordSize + 1],
+    [0xffffffff - tileRenderBase, src], [dst, 0xffffffff - tileRenderBase]]) {
+    assert.throws(() => runTileRenderRecord(out, record, 8, 42, 1, 3, -4),
+      WebAssembly.RuntimeError, tileRenderRecordName);
+    assert.deepEqual(tileRenderBytes, before, tileRenderRecordName);
   }
 }
 
@@ -704,7 +757,7 @@ if (process.argv[2] === "--original-wat") {
     const source = 1024;
     const output = 7;
     const layoutEntry = itemTable + 7 * 332;
-    const fields = [56, 60, 88, 92, 72, 76, 80, 84, 304, 308];
+    const fields = tileRenderFields;
     let exact = 0;
     let nan = 0;
     const compare = (dst, src, item, mode, flipped, layoutItem, flags, flag, dx, dy) => {
@@ -769,6 +822,65 @@ if (process.argv[2] === "--original-wat") {
       }
     }
     console.log(`OK: WAT ${tilePositionId} (${tilePositionName}), ${exact + nan} kasus: ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
+  }
+  {
+    // Area referensi berada di luar scratch WAT (di bawah 512) dan katalog sintetis.
+    const refBase = 1024;
+    const refBytes = new Uint8Array(original.memory.buffer, refBase, tileRenderBytes.length);
+    const refView = new DataView(refBytes.buffer, refBase, refBytes.length);
+    const layoutEntry = itemTable + 7 * 332;
+    let exact = 0;
+    let nan = 0;
+    let alias = 0;
+    const compare = (dst, src, item, mode, flip, layout, flags, flag, dx, dy, patches = []) => {
+      writeTileRenderRecord(src, item, mode, flip);
+      for (const [offset, bits] of patches) tileRenderView.setUint32(src + offset, bits, true);
+      setCatalog(flag, dx, dy);
+      renderRef.setUint8(layoutEntry + 164, flags);
+      refBytes.set(tileRenderBytes);
+      original[tilePositionName](refBase + dst, refBase + src, layout);
+      runTileRenderRecord(dst, src, layout === 7 ? flags : 0, 42, Number(flag === 1), dx, dy);
+      const context = `WAT ${tilePositionId} (${tileRenderRecordName}): dst=${dst}, src=${src}, item=${item}, mode=${mode}, flip=${flip}, layout=${layout}, flags=${flags}, metadata=${flag}, patches=${JSON.stringify(patches)}`;
+      let sameBits = true;
+      for (const offset of [dst, dst + 4]) {
+        const want = refView.getUint32(offset, true);
+        const got = tileRenderView.getUint32(offset, true);
+        if (want === got) continue;
+        assert.ok(Number.isNaN(fromBits(want)) && Number.isNaN(fromBits(got)), context);
+        refView.setUint32(offset, got, true);
+        sameBits = false;
+      }
+      assert.deepEqual(tileRenderBytes, refBytes, context);
+      if (sameBits) exact += 1;
+      else nan += 1;
+      if (dst < src + tileRenderRecordSize && src < dst + 8) alias += 1;
+    };
+    // Semua pasangan alamat valid, termasuk alias parsial dan alamat tidak sejajar.
+    for (let src = 0; src <= tileRenderBytes.length - tileRenderRecordSize; src += 1) {
+      for (let dst = 0; dst <= tileRenderBytes.length - 8; dst += 1) {
+        for (const mode of [0, 1]) {
+          for (const flags of [0, 8]) compare(dst, src, 42, mode, 255, 7, flags, 1, 3, -4);
+        }
+      }
+    }
+    // Balikkan hasil baca mode/cermin dan aktifkan katalog melalui penimpaan ID.
+    const src = 1;
+    compare(src + 277, src, 42, 0, 255, 7, 8, 1, 3, -4, [[56, 1], [88, 0]]);
+    compare(src + 96, src, 43, 1, 255, 7, 8, 1, 3, -4, [[56, 42], [88, 0]]);
+    compare(src + 132, src, 652, 1, 255, 7, 8, 1, 3, -4);
+    for (const field of tileRenderFields) {
+      for (const bits of [0, 0x80000000, 1, 0x80000001, 0x7f7fffff, 0xff7fffff,
+        0x7f800000, 0xff800000, 0x7fc12345, 0xff812345]) {
+        for (const dst of [src + field - 3, tileRenderBytes.length - 8]) {
+          for (const mode of [1, 2]) {
+            for (const layout of [7, 43]) {
+              compare(dst, src, 42, mode, 0, layout, 8, 1, -0x80000000, 0x7fffffff, [[field, bits]]);
+            }
+          }
+        }
+      }
+    }
+    console.log(`OK: WAT ${tilePositionId} (${tileRenderRecordName}), ${exact + nan} kasus (${alias} alias): ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
   }
   const refPointTransform = new DataView(original.memory.buffer);
   for (const [id, name, args] of pointTransformFunctions) {

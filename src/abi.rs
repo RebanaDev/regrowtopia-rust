@@ -288,6 +288,69 @@ pub extern "C" fn geom_tile_render_position(
     }
 }
 
+const TILE_RENDER_RECORD_SIZE: usize = 312;
+const TILE_RENDER_CAPACITY: usize = 336;
+static mut TILE_RENDER_BUFFER: [u8; TILE_RENDER_CAPACITY] = [0; TILE_RENDER_CAPACITY];
+
+/// Alamat awal area kerja 336 byte untuk tata letak render asli.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_tile_render_buffer() -> usize {
+    (&raw mut TILE_RENDER_BUFFER).addr()
+}
+
+/// WAT `2111`: `out` (8 byte) dan `record` (312 byte) boleh bertumpang tindih
+/// dan tidak sejajar di area kerja render. Rentang tidak valid memicu trap sebelum penulisan.
+/// Flag layout sudah diresolusikan pemanggil; offset katalog tunggal hanya berlaku
+/// bila `active` bukan nol dan ID jangkar yang dibaca cocok dengan `metadata_item`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_tile_render_position_from_record(
+    out: usize,
+    record: usize,
+    layout_item_flags: u32,
+    metadata_item: i32,
+    active: i32,
+    dx: i32,
+    dy: i32,
+) {
+    let buffer = &raw mut TILE_RENDER_BUFFER;
+    let out = rect_buffer_ptr(buffer, out, 8);
+    let record = rect_buffer_ptr(buffer, record, TILE_RENDER_RECORD_SIZE).cast::<u8>();
+    // SAFETY: Kedua rentang terinisialisasi dan semua offset tercakup. Akses
+    // memakai pointer mentah tanpa membuat referensi yang dapat saling bertumpang tindih.
+    unsafe {
+        let load = |offset| record.add(offset).cast::<f32>().read_unaligned();
+        let base_x = load(56);
+        let offset_x = load(88);
+        let mut y = load(92) + load(60);
+        out.add(1).write_unaligned(y);
+        out.write_unaligned(offset_x + base_x);
+
+        // Penulisan awal bisa mengubah mode dan masukan jangkar.
+        if record.add(277).read() == 1 {
+            let shift = load(304);
+            let flipped = record.add(132).read() != 0;
+            let item = record.add(96).cast::<i32>().read_unaligned();
+            let bounds = record.add(72).cast::<[f32; 4]>().read_unaligned();
+            // Scratch WAT 1725/3239 terpisah dari area alias, jadi cukup pakai nilai lokal.
+            let [anchor_x, anchor_y] = crate::geom::tile_render_anchor(
+                bounds,
+                shift,
+                flipped,
+                item,
+                (active != 0 && item == metadata_item).then_some([dx, dy]),
+            );
+            out.write_unaligned(anchor_x);
+            y = anchor_y;
+            out.add(1).write_unaligned(y);
+        }
+
+        // Skala dibaca ulang sesudah seluruh penulisan sebelumnya.
+        if layout_item_flags & 8 != 0 {
+            out.add(1).write_unaligned(load(308) * -32.0 + y);
+        }
+    }
+}
+
 /// WAT `1099`: isi rekaman tile; kedua alamat memakai `geom_rect_record_buffer`.
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_tile_set_grid_bounds(tile: usize, x: i32, y: i32, grid: usize) {
