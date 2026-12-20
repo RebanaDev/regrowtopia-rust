@@ -1,10 +1,12 @@
 //! Antarmuka WebAssembly yang diekspor dari modul Rust.
 //!
-//! Semua fungsi di sini menerima nilai langsung (koordinat, indeks, warna),
-//! bukan alamat memori linear seperti modul asli. Jadi hasil komputasinya
-//! setara, tetapi bentuk pemanggilannya berbeda.
+//! Ekspor vektor dan persegi panjang menerima koordinat langsung, bukan
+//! alamat memori seperti fungsi asli. Kernel trigonometri mempertahankan
+//! tanda tangan asli `(f64) -> f32`.
 
-use crate::geom::{rect_overlaps, signed_to_unit, vec2_distance, vec2_length};
+use crate::geom::{
+    cos_kernel, rect_overlaps, signed_to_unit, sin_kernel, vec2_distance, vec2_length,
+};
 use crate::uno::{COLORS, Card, Kind, Phase, Player, Uno};
 use std::cell::RefCell;
 
@@ -38,6 +40,16 @@ pub extern "C" fn geom_rect_overlaps(
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_signed_to_unit(x: f32) -> f32 {
     signed_to_unit(x)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_sin_kernel(x: f64) -> f32 {
+    sin_kernel(x)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_cos_kernel(x: f64) -> f32 {
+    cos_kernel(x)
 }
 
 /// Skrip Lua yang ditanam di dalam modul WASM.
