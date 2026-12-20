@@ -49,6 +49,7 @@ const tileFunctions = [
   [4738, "geom_tile_center_pixels", 16],
 ];
 
+const [spriteAtlasId, spriteAtlasName] = [455, "geom_sprite_atlas_uv_pixels"];
 const [tileBoundsId, tileBoundsName] = [1099, "geom_tile_set_grid_bounds"];
 const [tileAnchorId, tileAnchorName] = [1725, "geom_tile_render_anchor"];
 const [tileAdjustId, tileAdjustName] = [3239, "geom_tile_adjust_render_anchor"];
@@ -61,6 +62,7 @@ const tileCatalogCapacityName = "geom_tile_render_catalog_capacity";
 const tileRenderFields = [56, 60, 88, 92, 72, 76, 80, 84, 304, 308];
 
 const expected = [
+  spriteAtlasName,
   tileBoundsName,
   tileAnchorName,
   tileAdjustName,
@@ -153,6 +155,28 @@ const setFloats = (offset, values) => {
 const rectAt = (offset) => [0, 4, 8, 12].map((i) => translationMemory.getFloat32(offset + i, true));
 
 const rectBytes = new Uint8Array(wasmExports.memory.buffer, translationBase, 32);
+{
+  const run = (dst, u, v) => wasmExports[spriteAtlasName](translationBase + dst, 32, 16, 2, 3, 1, u, v);
+  for (const [dst, u, v, bounds] of [
+    [0, 0, 0, [65, 49, 95, 63]],
+    [1, -1, 0, [95, 49, 65, 63]],
+    [15, 0, 2, [65, 63, 95, 49]],
+    [16, -1, 2, [95, 63, 65, 49]],
+  ]) {
+    rectBytes.fill(0xa5);
+    const expected = rectBytes.slice();
+    const view = new DataView(expected.buffer);
+    bounds.forEach((value, i) => view.setFloat32(dst + i * 4, value, true));
+    run(dst, u, v);
+    assert.deepEqual(rectBytes, expected, spriteAtlasName);
+  }
+  const before = rectBytes.slice();
+  for (const dst of [-1, 17, 32]) {
+    assert.throws(() => run(dst, 0, 0), WebAssembly.RuntimeError, spriteAtlasName);
+    assert.deepEqual(rectBytes, before, spriteAtlasName);
+  }
+  console.log(`OK: ${spriteAtlasName}, 4 kasus keluaran dan 3 trap ABI.`);
+}
 for (const [, name, args, expected] of pointTransformFunctions) {
   for (const dst of [0, 1, 24]) {
     rectBytes.fill(0xa5);
@@ -637,7 +661,25 @@ if (process.argv[2] === "--original-wat") {
     const body = match[1].replace(/\bcall (538|1418|1725|2656|3239)\b/g, "call $f$1");
     return `(func $f${id}${name ? ` (export "${name}")` : ""}${body}`;
   };
+  // Jalankan blok UV WAT 455 apa adanya, tanpa cabang render sebelum/sesudahnya.
+  // Pemetaan lokal mengikuti fungsi asli: 0=rekaman, 12=dst, 3/4=sel,
+  // 10/11=flip, 13=inset, 14=dst-112; ukuran sel ada pada offset 96/100.
+  const atlasBlock = /local\.get 14\s+i32\.const 112\s+i32\.add\s+local\.tee 12\s+local\.get 0\s+f32\.load offset=96[\s\S]*?local\.get 20\s+f32\.store offset=4\s+end(?=\s+local\.get 18\s+local\.set 19)/
+    .exec(fn(spriteAtlasId));
+  assert.ok(atlasBlock, `blok UV WAT ${spriteAtlasId} tidak ditemukan`);
+  const spriteAtlasReference = `(func (export "${spriteAtlasName}")
+    (param i32 f32 f32 i32 i32 i32 i32 i32)
+    (local f32 i32 i32 i32 i32 i32 i32 i32 f32 f32 f32 f32 f32 f32)
+    local.get 0 i32.const 112 i32.sub local.set 14
+    local.get 5 local.set 13
+    local.get 6 local.set 10
+    local.get 7 local.set 11
+    i32.const 1024 local.set 0
+    local.get 0 local.get 1 f32.store offset=96
+    local.get 0 local.get 2 f32.store offset=100
+    ${atlasBlock[0]})`;
   const functions = [
+    spriteAtlasReference,
     fn(tileBoundsId, tileBoundsName),
     fn(tileAnchorId, tileAnchorName), fn(tileAdjustId, tileAdjustName),
     fn(tilePositionId, tilePositionName),
@@ -684,6 +726,53 @@ if (process.argv[2] === "--original-wat") {
   }
   const { instance: { exports: original } } = await WebAssembly.instantiate(binary);
   const originalBytes = new Uint8Array(original.memory.buffer, 0, rectBytes.length);
+
+  {
+    const floatMax = 3.4028234663852886e38;
+    const sizes = [
+      [32, 16], [0.1, 2.25], [-32, -0.125], [-0, 0],
+      [2 ** -149, -(2 ** -149)], [floatMax, -floatMax], [1, 1],
+      [Infinity, -Infinity], [NaN, 16], [16, NaN],
+    ];
+    const cells = [[0, 0], [2, 3], [-1, -7], [16_777_216, 16_777_217],
+      [-0x80000000, 0x7fffffff], [0x7fffffff, -0x80000000]];
+    const insets = [0, 1, -3, 17, 0x40000000, -0x80000000, 0x7fffffff];
+    const flips = [[0, 0], [-1, 0], [0, 2], [-1, 2]];
+    const referenceView = new DataView(original.memory.buffer);
+    let exact = 0;
+    let nan = 0;
+    for (const size of sizes) {
+      for (const cell of cells) {
+        for (const inset of insets) {
+          for (const flip of flips) {
+            for (const dst of [0, 1, 16]) {
+              const args = [...size, ...cell, inset, ...flip];
+              const context = `WAT ${spriteAtlasId}: dst=${dst}, masukan=${args.join(",")}`;
+              rectBytes.fill(0xa5);
+              originalBytes.set(rectBytes);
+              original[spriteAtlasName](dst, ...args);
+              wasmExports[spriteAtlasName](translationBase + dst, ...args);
+              const expected = originalBytes.slice();
+              if (rectBytes.every((byte, i) => byte === expected[i])) {
+                exact += 1;
+                continue;
+              }
+              // WASM mengizinkan perbedaan payload/tanda NaN, tetapi bukan bit nilai lain.
+              for (let i = dst; i < dst + 16; i += 4) {
+                if (Number.isNaN(referenceView.getFloat32(i, true))) {
+                  assert.ok(Number.isNaN(translationMemory.getFloat32(i, true)), context);
+                  expected.set(rectBytes.subarray(i, i + 4), i);
+                }
+              }
+              assert.deepEqual(rectBytes, expected, context);
+              nan += 1;
+            }
+          }
+        }
+      }
+    }
+    console.log(`OK: WAT ${spriteAtlasId} (${spriteAtlasName}), ${exact + nan} kasus: ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
+  }
 
   for (const [id, name] of tileFunctions) {
     let count = 0;
