@@ -15,6 +15,31 @@ pub fn vec2_distance(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     vec2_length(ax - bx, ay - by)
 }
 
+/// Fungsi WASM asli `846`: normalkan vektor `(x, y)` di tempat.
+///
+/// Kedua komponen dibaca sebelum ada penulisan. Panjang nol (termasuk `-0.0`)
+/// membiarkan vektor tak berubah; `NaN` tetap diteruskan karena `NaN != 0`.
+///
+/// # Safety
+/// `vec` menunjuk ke 8 byte yang valid untuk dibaca dan ditulis, dengan semua
+/// byte masukan terinisialisasi. Alamat boleh tidak sejajar dan tidak boleh
+/// diakses bersamaan dari thread lain.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn vec2_normalize_in_place(vec: *mut f32) {
+    // SAFETY: Kedua offset berada dalam rentang 8 byte yang dijamin pemanggil.
+    unsafe {
+        let x = vec.read_unaligned();
+        let y = vec.add(1).read_unaligned();
+        let length_sq = x * x + y * y;
+        if length_sq != 0.0 {
+            let length = length_sq.sqrt();
+            // Urutan store mengikuti WAT: offset 4 dulu, lalu offset 0.
+            vec.add(1).write_unaligned(y / length);
+            vec.write_unaligned(x / length);
+        }
+    }
+}
+
 /// Fungsi WASM asli `1210`: uji tumpang tindih dua persegi panjang.
 ///
 /// Tiap persegi panjang berisi `[kiri, atas, kanan, bawah]`. Sisi yang hanya
@@ -43,6 +68,26 @@ pub(crate) unsafe fn translate_rect_in_place(rect: *mut f32, delta: *const f32) 
         unsafe {
             let shift = delta.add(axis).read_unaligned();
             let slot = rect.add(bound);
+            slot.write_unaligned(shift + slot.read_unaligned());
+        }
+    }
+}
+
+/// Fungsi WASM asli `1503`: geser batas persegi panjang dengan `(dx, dy)`.
+///
+/// Urutan penulisan mengikuti WAT: `dx` ke offset 0 lalu 8, `dy` ke offset 4
+/// lalu 12; setiap suku berbentuk `skalar + muatan`.
+///
+/// # Safety
+/// `rect` menunjuk ke 16 byte yang valid untuk dibaca dan ditulis, dengan semua
+/// byte masukan terinisialisasi. Alamat boleh tidak sejajar dan tidak boleh
+/// diakses bersamaan dari thread lain.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn rect_translate_scalars(rect: *mut f32, dx: f32, dy: f32) {
+    // SAFETY: Keempat offset berada dalam rentang 16 byte yang dijamin pemanggil.
+    unsafe {
+        for (index, shift) in [(0, dx), (2, dx), (1, dy), (3, dy)] {
+            let slot = rect.add(index);
             slot.write_unaligned(shift + slot.read_unaligned());
         }
     }
@@ -314,6 +359,15 @@ const ATAN_LO: [u32; 4] = [0x31ac_3769, 0x3322_2168, 0x3314_0fb4, 0x33a2_2168];
 const F32_ABS: u32 = 0x7fff_ffff;
 const F32_INF: u32 = 0x7f80_0000;
 
+// Bit f32 asli untuk acosf (`1005`); bukan konstanta `std`.
+const ACOS_PI_OVER_2: u32 = 0x3fc9_0fda;
+const ACOS_PI: u32 = 0x4049_0fda;
+const ACOS_C0: u32 = 0x33a2_2168; // 0x1.4442dp-24
+const ACOS_C1: u32 = 0xbc0d_d36b; // -0x1.1ba6d6p-7
+const ACOS_C2: u32 = 0xbd2f_13ba; // -0x1.5e2774p-5
+const ACOS_C3: u32 = 0x3e2a_aa75; // 0x1.5554eap-3
+const ACOS_C4: u32 = 0xbf34_e5ae; // -0x1.69cb5cp-1
+
 // Fungsi WASM asli `2656`: reduksi argumen dan polinomial atanf dalam f32.
 fn atanf(mut x: f32) -> f32 {
     let bits = x.to_bits();
@@ -419,6 +473,61 @@ pub fn atan2f(y: f32, x: f32) -> f32 {
 #[must_use]
 pub fn vec2_angle_degrees(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     (atan2f(ay - by, ax - bx) * 180.0) / core::f32::consts::PI
+}
+
+/// Fungsi WASM asli `1005`: `acos(x)` presisi tunggal.
+///
+/// Struktur cabang, penyimpanan `PI/2`/`PI` dari bit aslinya, dan urutan
+/// operand polinomial dipertahankan persis seperti WAT. `|x| >= 1` khusus:
+/// `x = +1` memberi `+0`, `x = -1` memberi `PI`, dan `|x| > 1` (juga `NaN`)
+/// memberi `NaN` lewat `0 / (x - x)`.
+#[must_use]
+pub fn acosf(x: f32) -> f32 {
+    let bits = x.to_bits() as i32;
+    let abs = (bits as u32) & F32_ABS;
+    if abs >= 0x3f80_0000 {
+        if abs == 0x3f80_0000 {
+            return if bits >= 0 {
+                0.0
+            } else {
+                f32::from_bits(ACOS_PI)
+            };
+        }
+        // WAT memakai `0.0 / (x - x)` untuk menghasilkan NaN saat `|x| > 1`.
+        #[allow(clippy::eq_op)]
+        {
+            return 0.0 / (x - x);
+        }
+    }
+    if abs <= 0x3eff_ffff {
+        if abs < 0x3280_0001 {
+            return f32::from_bits(ACOS_PI_OVER_2);
+        }
+        let z = x * x;
+        let q = z
+            * (z * (z * f32::from_bits(ACOS_C1) + f32::from_bits(ACOS_C2))
+                + f32::from_bits(ACOS_C3))
+            / (z * f32::from_bits(ACOS_C4) + 1.0);
+        return ((f32::from_bits(ACOS_C0) - x * q) - x) + f32::from_bits(ACOS_PI_OVER_2);
+    }
+    if bits < 0 {
+        let r = (x + 1.0) * 0.5;
+        let s = r.sqrt();
+        let q = r
+            * (r * (r * f32::from_bits(ACOS_C1) + f32::from_bits(ACOS_C2))
+                + f32::from_bits(ACOS_C3))
+            / (r * f32::from_bits(ACOS_C4) + 1.0);
+        let value = f32::from_bits(ACOS_PI_OVER_2) - (s + (s * q - f32::from_bits(ACOS_C0)));
+        return value + value;
+    }
+    let r = (1.0 - x) * 0.5;
+    let s = r.sqrt();
+    let s_hi = f32::from_bits(s.to_bits() & 0xffff_f000);
+    let q = r
+        * (r * (r * f32::from_bits(ACOS_C1) + f32::from_bits(ACOS_C2)) + f32::from_bits(ACOS_C3))
+        / (r * f32::from_bits(ACOS_C4) + 1.0);
+    let value = (s * q + (r - s_hi * s_hi) / (s + s_hi)) + s_hi;
+    value + value
 }
 
 #[cfg(test)]
@@ -630,5 +739,54 @@ mod tests {
         assert_eq!(signed_to_unit(0.0), 0.5);
         assert_eq!(signed_to_unit(3.0), 2.0);
         assert_eq!(signed_to_unit(-3.0), -1.0);
+    }
+
+    #[test]
+    fn vec2_normalize_scales_and_leaves_zero_vector_untouched() {
+        let mut vec = [3.0_f32, 4.0];
+        unsafe { vec2_normalize_in_place(vec.as_mut_ptr()) };
+        assert_eq!(vec, [0.6, 0.8]);
+
+        // Nol bertanda tetap nol, dan `-0.0` dibutuhkan sebagai nol.
+        let mut zero = [-0.0_f32, 0.0];
+        unsafe { vec2_normalize_in_place(zero.as_mut_ptr()) };
+        assert_eq!(zero.map(f32::to_bits), [0x8000_0000, 0]);
+    }
+
+    #[test]
+    fn vec2_normalize_keeps_nan_because_it_differs_from_zero() {
+        let mut vec = [f32::NAN, 1.0];
+        unsafe { vec2_normalize_in_place(vec.as_mut_ptr()) };
+        assert!(vec[0].is_nan());
+    }
+
+    #[test]
+    fn rect_translate_scalars_matches_wat_store_order() {
+        let mut rect = [-0.0_f32, 2.0, 7.0, -3.0];
+        unsafe { rect_translate_scalars(rect.as_mut_ptr(), 1.0, -2.0) };
+        assert_eq!(rect, [1.0, 0.0, 8.0, -5.0]);
+        // Penjumlahan `skalar + muatan` menyimpan tanda `-0.0`.
+        assert_eq!(rect[1].to_bits(), 0);
+    }
+
+    #[test]
+    fn acosf_handles_unit_interval_endpoints_and_out_of_range() {
+        assert_eq!(acosf(1.0).to_bits(), 0);
+        assert_eq!(acosf(-1.0).to_bits(), ACOS_PI);
+        assert_eq!(acosf(0.0).to_bits(), ACOS_PI_OVER_2);
+        assert_eq!(acosf(-0.0).to_bits(), ACOS_PI_OVER_2);
+        assert_eq!(acosf(f32::from_bits(1)).to_bits(), ACOS_PI_OVER_2);
+        for x in [2.0, -2.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            assert!(acosf(x).is_nan(), "acosf({x}) seharusnya NaN");
+        }
+    }
+
+    #[test]
+    fn acosf_is_decreasing_on_positive_half() {
+        // Nilai monoton turun dari PI/2 menuju 0; bandingkan urutannya saja.
+        let samples = [0.0, 0.125, 0.25, 0.5, 0.75, 0.999_999];
+        let values: Vec<f32> = samples.iter().map(|&x| acosf(x)).collect();
+        assert!(values.windows(2).all(|w| w[0] > w[1]));
+        assert!((acosf(0.5) - core::f32::consts::FRAC_PI_3).abs() < 1e-6);
     }
 }

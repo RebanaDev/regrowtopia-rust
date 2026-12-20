@@ -48,10 +48,13 @@ const expected = [
   ...layoutFunctions.map(([, name]) => name),
   "geom_vec2_length",
   "geom_vec2_distance",
+  "geom_vec2_normalize",
   "geom_atan2f",
+  "geom_acosf",
   "geom_vec2_angle_degrees",
   "geom_rect_overlaps",
   "geom_rect_translate",
+  "geom_rect_translate_scalars",
   "geom_rect_translate_buffer",
   "geom_rect_from_xywh",
   "geom_rect_expand",
@@ -60,6 +63,7 @@ const expected = [
   "geom_mat4_zero",
   "geom_mat4_translation_2d",
   "geom_mat4_multiply",
+  "geom_mat4_multiply_in_place",
   "geom_mat4_project_point",
   "geom_signed_to_unit",
   "geom_sin_kernel",
@@ -128,6 +132,22 @@ wasmExports.geom_rect_translate(translationBase, translationBase);
 assert.deepEqual(rectAt(0), [2, 4, 9, 12]);
 assert.throws(() => wasmExports.geom_rect_translate(translationBase + 17, translationBase), WebAssembly.RuntimeError);
 assert.throws(() => wasmExports.geom_rect_translate(translationBase, translationBase + 25), WebAssembly.RuntimeError);
+
+// Normalkan vektor (3, 4) di tempat; panjang nol membiarkan vektor apa adanya.
+setFloats(0, [3, 4, 0, 0]);
+wasmExports.geom_vec2_normalize(translationBase);
+assert.equal(translationMemory.getFloat32(0, true), Math.fround(3 / 5));
+assert.equal(translationMemory.getFloat32(4, true), Math.fround(4 / 5));
+setFloats(0, [0, -0, 0, 0]);
+wasmExports.geom_vec2_normalize(translationBase);
+assert.deepEqual(rectAt(0), [0, -0, 0, 0]);
+assert.throws(() => wasmExports.geom_vec2_normalize(translationBase + 25), WebAssembly.RuntimeError);
+
+// Geser batas dengan skalar; `dx` ke offset 0 lalu 8, `dy` ke offset 4 lalu 12.
+setFloats(0, [1, 2, 7, 8]);
+wasmExports.geom_rect_translate_scalars(translationBase, 3, -2);
+assert.deepEqual(rectAt(0), [4, 0, 10, 6]);
+assert.throws(() => wasmExports.geom_rect_translate_scalars(translationBase + 17, 0, 0), WebAssembly.RuntimeError);
 
 const rectCases = [
   {
@@ -232,10 +252,11 @@ const readMatrixFloats = (offset, slots) =>
 const matZero = "geom_mat4_zero";
 const matTranslate = "geom_mat4_translation_2d";
 const matMultiply = "geom_mat4_multiply";
+const matMultiplyInPlace = "geom_mat4_multiply_in_place";
 const matProject = "geom_mat4_project_point";
 const matrixFunctions = [[1418, matZero], [2168, matTranslate], [1708, matMultiply], [3179, matProject]];
 const runMatrix = (name, args) => {
-  const pointerCount = name === matProject ? 3 : name === matMultiply ? 2 : 1;
+  const pointerCount = name === matProject ? 3 : name === matMultiply || name === matMultiplyInPlace ? 2 : 1;
   wasmExports[name](...args.map((arg, i) => i < pointerCount ? matrixBase + arg : arg));
 };
 const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -268,6 +289,14 @@ putMatrixFloats(0, identity.with(0, 2).with(5, 3));
 runMatrix(matTranslate, [64, 5, -7]);
 runMatrix(matMultiply, [0, 64]);
 assert.deepEqual(readMatrixFloats(0, 16), identity.with(0, 2).with(5, 3).with(12, 10).with(13, -21));
+// Perkalian di tempat memberi hasil sama, termasuk saat alias total `a = a × a`.
+putMatrixFloats(0, identity.with(0, 2).with(5, 3));
+putMatrixFloats(64, identity.with(12, 5).with(13, -7));
+runMatrix(matMultiplyInPlace, [0, 64]);
+assert.deepEqual(readMatrixFloats(0, 16), identity.with(0, 2).with(5, 3).with(12, 10).with(13, -21));
+putMatrixFloats(0, identity.with(0, 3).with(12, 2));
+runMatrix(matMultiplyInPlace, [0, 0]);
+assert.deepEqual(readMatrixFloats(0, 16), identity.with(0, 9).with(12, 8));
 for (const [w, expected] of projectCases) {
   setProjectionCase(w);
   runMatrix(matProject, [79, 1, 65]);
@@ -277,6 +306,7 @@ const beforeInvalidMatrixCalls = matrixBytes.slice();
 for (const [name, args] of [
   [matZero, [-1]], [matZero, [65]], [matTranslate, [65, 1, 2]],
   [matMultiply, [65, 0]], [matMultiply, [0, 65]],
+  [matMultiplyInPlace, [65, 0]], [matMultiplyInPlace, [0, 65]],
   [matProject, [117, 0, 0]], [matProject, [0, 65, 0]], [matProject, [0, 0, 117]],
 ]) {
   assert.throws(() => runMatrix(name, args), WebAssembly.RuntimeError, name);
@@ -289,6 +319,13 @@ assert.equal(wasmExports.geom_atan2f(Infinity, 2), Math.fround(Math.PI / 2));
 assert.equal(wasmExports.geom_atan2f(-0, Infinity), -0);
 assert.equal(wasmExports.geom_vec2_angle_degrees(3, 4, 3, 2), 90);
 assert.equal(wasmExports.geom_vec2_angle_degrees(1, -0, 0, 0), -0);
+assert.equal(wasmExports.geom_acosf(1), 0);
+// Konstanta pi WAT adalah 0x1.921fb4p+1 (0x40490fda), satu ULP di bawah pi f32.
+assert.equal(wasmExports.geom_acosf(-1), 3.141592502593994140625);
+assert.equal(wasmExports.geom_acosf(0), 1.5707962512969970703125);
+assert.equal(wasmExports.geom_acosf(-0), 1.5707962512969970703125);
+assert.ok(Number.isNaN(wasmExports.geom_acosf(2)), "acosf di luar [-1, 1] harus NaN");
+assert.ok(Number.isNaN(wasmExports.geom_acosf(NaN)));
 
 const colorBase = wasmExports.color_hsv_buffer();
 const colorBytes = new Uint8Array(wasmExports.memory.buffer, colorBase, 16);
@@ -351,6 +388,8 @@ if (process.argv[2] === "--original-wat") {
     ...rectCases.map(({ id, name }) => fn(id, name)),
     ...rectRecordCases.map(({ id, name }) => fn(id, name)),
     fn(2656), fn(538, "geom_atan2f"), fn(441, "geom_vec2_angle_degrees"),
+    fn(846, "geom_vec2_normalize"), fn(1005, "geom_acosf"),
+    fn(1503, "geom_rect_translate_scalars"), fn(1701, "geom_mat4_multiply_in_place"),
   ];
   const init = /i32\.const (\d+)\s+i32\.const 0\s+i32\.const (\d+)\s+memory\.init 21\b/.exec(originalWat);
   const segment = /^  \(data \(;21;\) "/m.exec(originalWat);
@@ -685,6 +724,142 @@ if (process.argv[2] === "--original-wat") {
   }
   for (const [name, { id, exact, nan }] of matrixCounts) {
     console.log(`OK: WAT ${id} (${name}), ${exact + nan} kasus: ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
+  }
+
+  // Normalkan vektor di tempat; bandingkan seluruh area kerja 32 byte.
+  {
+    let count = 0;
+    const compareNormalize = (dst) => {
+      originalBytes.set(rectBytes);
+      wasmExports.geom_vec2_normalize(translationBase + dst);
+      original.geom_vec2_normalize(dst);
+      assert.deepEqual(rectBytes, originalBytes, `WAT 846: dst=${dst}`);
+      count += 1;
+    };
+    for (let dst = 0; dst <= rectBytes.length - 8; dst += 1) {
+      rectBytes.set(initial);
+      compareNormalize(dst);
+    }
+    // Nol bertanda, panjang nol, NaN, dan tak hingga.
+    const normalizeBits = [0, 0x80000000, 0x3f800000, 0xbf800000, 0x7f800000,
+      0xff800000, 0x7fc12345, 0x00000001, 0x7f7fffff, 0x40000000, 0x00800000];
+    for (const x of normalizeBits) {
+      for (const y of normalizeBits) {
+        for (let dst = 0; dst <= rectBytes.length - 8; dst += 4) {
+          rectBytes.set(initial);
+          translationMemory.setUint32(dst, x, true);
+          translationMemory.setUint32(dst + 4, y, true);
+          compareNormalize(dst);
+        }
+      }
+    }
+    console.log(`OK: WAT 846 (geom_vec2_normalize), ${count} kasus identik byte demi byte.`);
+  }
+
+  // Geser batas persegi panjang dengan dua skalar di tempat.
+  {
+    let count = 0;
+    const compareTranslateScalars = (dst, dx, dy) => {
+      originalBytes.set(rectBytes);
+      wasmExports.geom_rect_translate_scalars(translationBase + dst, dx, dy);
+      original.geom_rect_translate_scalars(dst, dx, dy);
+      assert.deepEqual(rectBytes, originalBytes,
+        `WAT 1503: dst=${dst}, dx=0x${toBits(dx).toString(16)}, dy=0x${toBits(dy).toString(16)}`);
+      count += 1;
+    };
+    for (let dst = 0; dst <= rectBytes.length - 16; dst += 1) {
+      rectBytes.set(initial);
+      compareTranslateScalars(dst, 1.5, -2.25);
+    }
+    for (const dx of signedEdges) {
+      for (const dy of signedEdges) {
+        for (const dst of [0, 1, 4, 8, 12, 16]) {
+          rectBytes.set(initial);
+          compareTranslateScalars(dst, dx, dy);
+        }
+      }
+    }
+    console.log(`OK: WAT 1503 (geom_rect_translate_scalars), ${count} kasus identik byte demi byte.`);
+  }
+
+  // Kalikan matriks di tempat; alias total dan parsial didukung.
+  {
+    let exact = 0;
+    let nan = 0;
+    const compareMulInPlace = (dst, rhs) => {
+      const context = `WAT 1701: dst=${dst}, rhs=${rhs}`;
+      originalMatrix.set(matrixBytes);
+      wasmExports.geom_mat4_multiply_in_place(matrixBase + dst, matrixBase + rhs);
+      original.geom_mat4_multiply_in_place(dst, rhs);
+      let sameBits = true;
+      for (let offset = 0; offset < matrixBytes.length; offset += 4) {
+        const actual = matrixView.getUint32(offset, true);
+        const expected = originalMatrixView.getUint32(offset, true);
+        if (actual !== expected) {
+          assert.ok(Number.isNaN(fromBits(actual)) && Number.isNaN(fromBits(expected)),
+            `${context}, byte ${offset}`);
+          originalMatrixView.setUint32(offset, actual, true);
+          sameBits = false;
+        }
+      }
+      assert.deepEqual(matrixBytes, originalMatrix, context);
+      if (sameBits) exact += 1;
+      else nan += 1;
+    };
+    const lastMatrix = matrixBytes.length - 64;
+    for (let dst = 0; dst <= lastMatrix; dst += 1) {
+      for (let rhs = 0; rhs <= lastMatrix; rhs += 1) {
+        matrixBytes.set(matrixInitial);
+        compareMulInPlace(dst, rhs);
+      }
+    }
+    for (let i = 0; i < 4096; i += 1) {
+      fillMatrix(i);
+      compareMulInPlace(0, 64);
+      fillMatrix(i);
+      compareMulInPlace(64, 0);
+      if (i % 8 === 0) {
+        matrixBytes.set(matrixInitial);
+        compareMulInPlace(0, 0);
+      }
+    }
+    console.log(`OK: WAT 1701 (geom_mat4_multiply_in_place), ${exact + nan} kasus: ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
+  }
+
+  // `acosf` murni f32 -> f32; bandingkan bit demi bit, termasuk |x| > 1.
+  {
+    let exact = 0;
+    let nan = 0;
+    const compareAcos = (bits) => {
+      const x = fromBits(bits);
+      const actual = wasmExports.geom_acosf(x);
+      const expected = original.geom_acosf(x);
+      if (Number.isNaN(expected)) {
+        assert.ok(Number.isNaN(actual), `WAT 1005: 0x${(bits >>> 0).toString(16)} harus NaN`);
+        nan += 1;
+      } else {
+        assert.equal(toBits(actual), toBits(expected), `WAT 1005: 0x${(bits >>> 0).toString(16)}`);
+        exact += 1;
+      }
+    };
+    const acosEdges = [0, 0x80000000, 0x00000001, 0x80000001,
+      0x32800000, 0x32800001, 0x32800002, 0xb2800000, 0xb2800001,
+      0x3effffff, 0x3f000000, 0x3f7fffff, 0x3f800000, 0x3f800001,
+      0xbf7fffff, 0xbf800000, 0xbf800001, 0x40000000, 0xc0000000,
+      0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000, 0x7fc12345, 0xff812345];
+    for (const base of [0x32800001, 0x3effffff, 0x3f000000, 0x3f800000]) {
+      for (const delta of [-2, -1, 0, 1, 2]) {
+        const bits = (base + delta) >>> 0;
+        acosEdges.push(bits, (bits ^ 0x80000000) >>> 0);
+      }
+    }
+    for (const bits of acosEdges) compareAcos(bits >>> 0);
+    let acosState = 0x1234abcd;
+    for (let i = 0; i < 200_000; i += 1) {
+      acosState = (Math.imul(acosState, 1664525) + 1013904223) | 0;
+      compareAcos(acosState >>> 0);
+    }
+    console.log(`OK: WAT 1005 (geom_acosf), ${exact + nan} kasus: ${exact} identik bit demi bit, ${nan} sama-sama NaN.`);
   }
 
   // HSV: bandingkan seluruh area (termasuk byte di luar ketiga keluaran).

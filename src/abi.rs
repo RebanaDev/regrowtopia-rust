@@ -5,9 +5,9 @@
 //! tangan WASM masing-masing.
 
 use crate::geom::{
-    atan2f, cos_kernel, rect_expand, rect_from_xywh, rect_overlaps, rect_record_size,
-    signed_to_unit, sin_kernel, translate_rect_in_place, vec2_angle_degrees, vec2_distance,
-    vec2_length,
+    acosf, atan2f, cos_kernel, rect_expand, rect_from_xywh, rect_overlaps, rect_record_size,
+    rect_translate_scalars, signed_to_unit, sin_kernel, translate_rect_in_place,
+    vec2_angle_degrees, vec2_distance, vec2_length, vec2_normalize_in_place,
 };
 use crate::mat4::{self, Mat4};
 use crate::uno::{COLORS, Card, Kind, Phase, Player, Uno};
@@ -26,6 +26,12 @@ pub extern "C" fn geom_vec2_distance(ax: f32, ay: f32, bx: f32, by: f32) -> f32 
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_atan2f(y: f32, x: f32) -> f32 {
     atan2f(y, x)
+}
+
+/// Seperti `geom_atan2f`, `acosf` meneruskan nilai f32 langsung.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_acosf(x: f32) -> f32 {
+    acosf(x)
 }
 
 /// Seperti ekspor jarak, sudut menerima koordinat langsung, bukan penunjuk.
@@ -117,6 +123,22 @@ pub extern "C" fn geom_rect_translate(rect: usize, delta: usize) {
     let delta = rect_workspace_ptr(delta, 8);
     // SAFETY: Kedua rentang sudah diperiksa dan area kerja terinisialisasi.
     unsafe { translate_rect_in_place(rect, delta) }
+}
+
+/// Geser batas persegi panjang dengan dua skalar `(dx, dy)` di tempat.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_rect_translate_scalars(rect: usize, dx: f32, dy: f32) {
+    let rect = rect_workspace_ptr(rect, 16);
+    // SAFETY: Rentang sudah diperiksa dan area kerja terinisialisasi.
+    unsafe { rect_translate_scalars(rect, dx, dy) }
+}
+
+/// Normalkan vektor `(x, y)` di tempat; memakai area kerja persegi panjang.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_vec2_normalize(vec: usize) {
+    let vec = rect_workspace_ptr(vec, 8);
+    // SAFETY: Rentang sudah diperiksa dan area kerja terinisialisasi.
+    unsafe { vec2_normalize_in_place(vec) }
 }
 
 /// Tulis batas dari `[x, y, lebar, tinggi]`; kedua alamat menggunakan area kerja.
@@ -223,6 +245,15 @@ pub extern "C" fn geom_mat4_multiply(lhs: usize, rhs: usize) {
     // SAFETY: Kedua rentang diperiksa dan terinisialisasi. Salin masukan
     // sebelum menulis agar alias total maupun parsial tetap didukung.
     unsafe { lhs.write_unaligned(mat4::multiply(lhs.read_unaligned(), rhs.read_unaligned())) }
+}
+
+/// Kalikan di tempat `a = a × b`; kedua rentang 64 byte boleh bertumpang tindih.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_mat4_multiply_in_place(lhs: usize, rhs: usize) {
+    let lhs = mat4_workspace_ptr::<Mat4>(lhs);
+    let rhs = mat4_workspace_ptr::<Mat4>(rhs);
+    // SAFETY: Kedua rentang diperiksa. Fungsi menyalin masukan sebelum menulis.
+    unsafe { mat4::multiply_in_place(lhs.cast(), rhs.cast()) }
 }
 
 /// Proyeksikan titik 3D; ketiga rentang boleh bertumpang tindih.

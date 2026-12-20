@@ -32,6 +32,35 @@ pub fn multiply(lhs: Mat4, rhs: Mat4) -> Mat4 {
     })
 }
 
+/// WASM `1701`: kalikan di tempat `a = a × b`.
+///
+/// Implementasi terpisah dari `multiply` (`1708`) namun bernilai ekuivalen,
+/// bukan identik instruksi. WAT membaca seluruh elemen `a` dan `b` sebelum
+/// menulis apa pun, lalu menyimpan dari offset 60 turun ke 0. Di sini kedua
+/// matriks disalin ke array lebih dulu sehingga alias total maupun parsial
+/// didukung.
+///
+/// # Safety
+/// `lhs` dan `rhs` masing-masing menunjuk ke 64 byte. `lhs` valid untuk
+/// dibaca dan ditulis, `rhs` valid dan terinisialisasi untuk dibaca. Kedua
+/// rentang boleh bertumpang tindih dan tidak boleh diakses bersamaan dari
+/// thread lain.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn multiply_in_place(lhs: *mut f32, rhs: *const f32) {
+    // SAFETY: Kedua rentang 64 byte dijamin pemanggil; masukan dibaca dulu.
+    unsafe {
+        let a = lhs.cast::<Mat4>().read_unaligned();
+        let b = rhs.cast::<Mat4>().read_unaligned();
+        let out: Mat4 = core::array::from_fn(|i| {
+            let row = i % 4;
+            let col = i - row;
+            a[row + 12] * b[col + 3]
+                + (a[row + 8] * b[col + 2] + (a[row + 4] * b[col + 1] + (a[row] * b[col] + 0.0)))
+        });
+        lhs.cast::<Mat4>().write_unaligned(out);
+    }
+}
+
 /// WASM `3179`: transformasi titik homogen `(x, y, z, 1)`, lalu bagi
 /// dengan `w` kecuali bila `w` adalah `+0` atau `-0`.
 ///
@@ -117,5 +146,35 @@ mod tests {
         // x menimpa koefisien X pada baris Y; y lalu menimpa baris Z.
         unsafe { project_point(ptr.add(1), ptr, point.as_ptr()) };
         assert_eq!(&matrix[1..4], &[2.0 / 37.0, 7.0 / 37.0, 18.0 / 37.0]);
+    }
+
+    #[test]
+    fn multiply_in_place_matches_multiply_and_full_alias() {
+        let lhs: Mat4 = core::array::from_fn(|i| (i as f32) * 0.5 - 3.0);
+        let rhs: Mat4 = core::array::from_fn(|i| ((i * 7 + 3) % 11) as f32 - 4.0);
+
+        // Kasus umum: hasil harus sama nilainya dengan `multiply` (1708).
+        let mut actual = lhs;
+        unsafe { multiply_in_place(actual.as_mut_ptr(), rhs.as_ptr()) };
+        assert_eq!(actual, multiply(lhs, rhs));
+
+        // Alias total `a == b` tetap memakai nilai asli untuk keduanya.
+        let mut aliased = lhs;
+        unsafe { multiply_in_place(aliased.as_mut_ptr(), aliased.as_ptr()) };
+        assert_eq!(aliased, multiply(lhs, lhs));
+    }
+
+    #[test]
+    fn multiply_in_place_supports_partial_alias() {
+        // Dua rentang 64 byte yang bergeser satu slot di dalam satu arena.
+        let mut arena = [0.0_f32; 20];
+        for (i, value) in arena.iter_mut().enumerate() {
+            *value = (i as f32) - 9.0;
+        }
+        let base = arena.as_mut_ptr();
+        let a = <[f32; 16]>::try_from(&arena[0..16]).unwrap();
+        let b = <[f32; 16]>::try_from(&arena[1..17]).unwrap();
+        unsafe { multiply_in_place(base, base.add(1)) };
+        assert_eq!(arena[0..16], multiply(a, b));
     }
 }
