@@ -103,6 +103,58 @@ pub extern "C" fn geom_sprite_atlas_uv_pixels(
     unsafe { out.write_unaligned(bounds) }
 }
 
+const SPRITE_QUAD_CAPACITY: usize = 80;
+static mut SPRITE_QUAD_BUFFER: [u8; SPRITE_QUAD_CAPACITY] = [0; SPRITE_QUAD_CAPACITY];
+
+/// Alamat awal area kerja quad atlas (80 byte).
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_sprite_atlas_quad_buffer() -> usize {
+    (&raw mut SPRITE_QUAD_BUFFER).addr()
+}
+
+/// Tulis 64 byte berisi empat simpul `[x, y, u, v]` untuk jalur atlas umum
+/// tanpa rotasi. Flag bit 0 membalik U, bit 1 membalik V.
+/// Kembalikan 1 jika ditulis, atau 0 tanpa menulis jika geometri dilewati.
+/// Alamat keluaran di luar area kerja memicu trap, termasuk saat hasil kosong.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_sprite_atlas_unrotated_quad(
+    out: usize,
+    x: f32,
+    y: f32,
+    scale_x: f32,
+    scale_y: f32,
+    cell_width: f32,
+    cell_height: f32,
+    column: i32,
+    row: i32,
+    inset: i32,
+    flips: u32,
+    image_width: i32,
+    image_height: i32,
+    texture_width: i32,
+    texture_height: i32,
+    anchor: i32,
+) -> u32 {
+    let out = rect_buffer_ptr(&raw mut SPRITE_QUAD_BUFFER, out, 64).cast::<[[f32; 4]; 4]>();
+    let sprite = crate::sprite::AtlasSprite {
+        position: [x, y],
+        scale: [scale_x, scale_y],
+        cell_size: [cell_width, cell_height],
+        cell: [column, row],
+        inset,
+        flip: [flips & 1 != 0, flips & 2 != 0],
+        image_size: [image_width, image_height],
+        texture_size: [texture_width, texture_height],
+        anchor,
+    };
+    let Some(quad) = sprite.unrotated_quad() else {
+        return 0;
+    };
+    // SAFETY: Rentang 64 byte sudah diperiksa; alamat tidak harus sejajar.
+    unsafe { out.write_unaligned(quad) };
+    1
+}
+
 const RECT_RECORD_CAPACITY: usize = 80;
 static mut RECT_RECORD_BUFFER: [u8; RECT_RECORD_CAPACITY] = [0; RECT_RECORD_CAPACITY];
 
