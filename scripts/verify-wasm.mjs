@@ -49,7 +49,10 @@ const tileFunctions = [
   [4738, "geom_tile_center_pixels", 16],
 ];
 
+const [tileBoundsId, tileBoundsName] = [1099, "geom_tile_set_grid_bounds"];
+
 const expected = [
+  tileBoundsName,
   ...tileFunctions.map(([, name]) => name),
   ...pointTransformFunctions.map(([, name]) => name),
   ...quantizationFunctions.map(([, name]) => name),
@@ -244,6 +247,28 @@ for (const { name, sizes: [dstSize, srcSize], cases } of rectCases) {
 const recordBase = wasmExports.geom_rect_record_buffer();
 const recordBytes = new Uint8Array(wasmExports.memory.buffer, recordBase, 80);
 const recordView = new DataView(recordBytes.buffer, recordBase, recordBytes.length);
+const runTileBounds = (dst, x, y, grid) =>
+  wasmExports[tileBoundsName](recordBase + dst, x, y, recordBase + grid);
+{
+  const dst = recordBytes.length - 36;
+  const grid = 1;
+  recordBytes.fill(0xa5);
+  recordView.setInt32(grid + 4, 100, true);
+  const expected = recordBytes.slice();
+  const view = new DataView(expected.buffer);
+  expected.set([255, 2], dst + 6);
+  view.setUint16(dst + 8, 199, true);
+  [-32, 64, 0, 96].forEach((value, i) => view.setFloat32(dst + 20 + 4 * i, value, true));
+  runTileBounds(dst, -1, 2, grid);
+  assert.deepEqual(recordBytes, expected, tileBoundsName);
+
+  // Kedua rentang harus ditolak sebelum ada penulisan apa pun.
+  for (const [d, g] of [[-1, grid], [dst + 1, grid], [dst, -1], [dst, recordBytes.length - 7]]) {
+    assert.throws(() => runTileBounds(d, -1, 2, g), WebAssembly.RuntimeError, tileBoundsName);
+    assert.deepEqual(recordBytes, expected, `${tileBoundsName}: alamat tidak valid mengubah area kerja`);
+  }
+}
+
 const runRectRecord = (name, dst, src) => wasmExports[name](recordBase + dst, recordBase + src);
 for (const { name, srcSize, slots } of rectRecordCases) {
   recordBytes.fill(0xa5);
@@ -433,6 +458,7 @@ if (process.argv[2] === "--original-wat") {
     return `(func $f${id}${name ? ` (export "${name}")` : ""}${body}`;
   };
   const functions = [
+    fn(tileBoundsId, tileBoundsName),
     ...tileFunctions.map(([id, name]) => fn(id, name)),
     ...pointTransformFunctions.map(([id, name]) => fn(id, name)),
     ...quantizationFunctions.map(([id, name]) => fn(id, name)),
@@ -627,6 +653,31 @@ if (process.argv[2] === "--original-wat") {
   const referenceRecordBytes = new Uint8Array(original.memory.buffer, 0, recordBytes.length);
   const referenceRecordView = new DataView(referenceRecordBytes.buffer, 0, referenceRecordBytes.length);
   const recordInitial = Uint8Array.from({ length: recordBytes.length }, (_, i) => (i * 29 + 7) % 127);
+  {
+    let count = 0;
+    const compare = (dst, grid, x, y, width) => {
+      recordBytes.set(recordInitial);
+      recordView.setInt32(grid + 4, width, true);
+      referenceRecordBytes.set(recordBytes);
+      original[tileBoundsName](dst, x, y, grid);
+      runTileBounds(dst, x, y, grid);
+      assert.deepEqual(recordBytes, referenceRecordBytes,
+        `WAT ${tileBoundsId}: dst=${dst}, grid=${grid}, x=${x}, y=${y}, lebar=${width}`);
+      count += 1;
+    };
+    // Semua pasangan offset, termasuk overlap pada setiap byte yang ditulis.
+    for (let dst = 0; dst <= recordBytes.length - 36; dst += 1) {
+      for (let grid = 0; grid <= recordBytes.length - 8; grid += 1) compare(dst, grid, -37, 257, 101);
+    }
+    // Uji pemotongan byte, pembulatan f32, dan luapan indeks linear.
+    const edges = [-0x80000000, -16777217, -257, -1, 0, 1, 255, 256, 16777217, 0x7fffffff];
+    for (const x of edges) {
+      for (const y of edges) {
+        for (const width of [-0x80000000, -1, 0, 100, 0x7fffffff]) compare(1, 72, x, y, width);
+      }
+    }
+    console.log(`OK: WAT ${tileBoundsId} (${tileBoundsName}), ${count} kasus identik byte demi byte.`);
+  }
   const recordEdgeBits = [0, 0x80000000, 1, 0x80000001, 0x7f7fffff, 0xff7fffff,
     0x7f800000, 0xff800000, 0x7fc12345, 0xff812345];
   for (const { id, name, srcSize, slots } of rectRecordCases) {

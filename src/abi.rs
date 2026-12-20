@@ -198,6 +198,15 @@ pub extern "C" fn geom_tile_center_pixels(out: usize, tile: usize) {
     unsafe { crate::geom::tile_to_pixels::<true>(out, tile) }
 }
 
+/// WAT `1099`: isi rekaman tile; kedua alamat memakai `geom_rect_record_buffer`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_tile_set_grid_bounds(tile: usize, x: i32, y: i32, grid: usize) {
+    let tile = rect_record_ptr(tile, 36).cast::<u8>();
+    let grid = rect_record_ptr(grid, 8).cast::<u8>();
+    // SAFETY: Kedua rentang sudah diperiksa dan area kerja terinisialisasi.
+    unsafe { crate::geom::tile_set_grid_bounds(tile, x, y, grid) }
+}
+
 /// Normalkan vektor `(x, y)` di tempat; memakai area kerja persegi panjang.
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_vec2_normalize(vec: usize) {

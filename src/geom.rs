@@ -63,6 +63,33 @@ pub(crate) unsafe fn tile_to_pixels<const CENTER: bool>(out: *mut f32, tile: *co
     }
 }
 
+/// WAT `1099`: isi koordinat kisi, indeks linear, dan batas tile 32×32 piksel.
+/// Batas memakai koordinat `i32` asli, bukan koordinat yang dipotong ke byte.
+///
+/// # Safety
+/// `tile` harus valid untuk 36 byte tulis; `grid` harus valid untuk 8 byte
+/// baca, dengan byte 4–7 terinisialisasi. Rentang boleh tidak sejajar dan
+/// bertumpang tindih, tetapi tidak boleh diakses bersamaan dari thread lain.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) unsafe fn tile_set_grid_bounds(tile: *mut u8, x: i32, y: i32, grid: *const u8) {
+    let left = x as f32 * 32.0;
+    let top = y as f32 * 32.0;
+    // SAFETY: Semua offset tercakup dalam rentang yang dijamin pemanggil.
+    unsafe {
+        tile.add(7).write(y as u8);
+        tile.add(6).write(x as u8);
+        for (offset, value) in [(24, top), (20, left), (32, top + 32.0), (28, left + 32.0)] {
+            tile.add(offset)
+                .cast::<u32>()
+                .write_unaligned(value.to_bits().to_le());
+        }
+        // Baca lebar setelah semua store batas: rekaman bisa bertumpang tindih.
+        let width = i32::from_le(grid.add(4).cast::<i32>().read_unaligned());
+        let index = width.wrapping_mul(y).wrapping_add(x) as u16;
+        tile.add(8).cast::<u16>().write_unaligned(index.to_le());
+    }
+}
+
 /// Fungsi WASM asli `846`: normalkan vektor `(x, y)` di tempat.
 ///
 /// Kedua komponen dibaca sebelum ada penulisan. Panjang nol (termasuk `-0.0`)
@@ -608,6 +635,18 @@ mod tests {
         let reloaded_y = f32::from(stored_x.to_ne_bytes()[2]);
         assert_eq!(bytes[5..9], stored_x.to_ne_bytes());
         assert_eq!(bytes[9..13], (reloaded_y * 32.0 + 16.0).to_ne_bytes());
+    }
+
+    #[test]
+    fn tile_grid_bounds_keep_signed_coordinates_and_reload_aliased_width() {
+        let mut bytes = [0_u8; 37];
+        let base = bytes.as_mut_ptr();
+        // SAFETY: Tile berada pada byte 1–36, rekaman kisi pada byte 3–10.
+        unsafe { tile_set_grid_bounds(base.add(1), -1, 2, base.add(3)) };
+        assert_eq!(&bytes[7..11], &[255, 2, 253, 5]);
+        let bounds = [21, 25, 29, 33]
+            .map(|offset| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()));
+        assert_eq!(bounds, [-32.0, 64.0, 0.0, 96.0]);
     }
 
     #[test]
