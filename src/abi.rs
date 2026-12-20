@@ -180,6 +180,24 @@ pub extern "C" fn geom_point_transform_inverse(
     unsafe { out.write_unaligned(transform.inverse([x, y])) }
 }
 
+/// WAT `4736`: tulis sudut awal sel; kedua alamat memakai area kerja persegi panjang.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_tile_origin_pixels(out: usize, tile: usize) {
+    let out = rect_workspace_ptr(out, 8);
+    let tile = rect_workspace_ptr(tile, 8).cast::<u8>();
+    // SAFETY: Kedua rentang sudah diperiksa dan area kerja terinisialisasi.
+    unsafe { crate::geom::tile_to_pixels::<false>(out, tile) }
+}
+
+/// WAT `4738`: tulis pusat sel; ABI sama dengan `geom_tile_origin_pixels`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_tile_center_pixels(out: usize, tile: usize) {
+    let out = rect_workspace_ptr(out, 8);
+    let tile = rect_workspace_ptr(tile, 8).cast::<u8>();
+    // SAFETY: Kedua rentang sudah diperiksa dan area kerja terinisialisasi.
+    unsafe { crate::geom::tile_to_pixels::<true>(out, tile) }
+}
+
 /// Normalkan vektor `(x, y)` di tempat; memakai area kerja persegi panjang.
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_vec2_normalize(vec: usize) {

@@ -44,7 +44,13 @@ const pointTransformFunctions = [
   [871, "geom_point_transform_inverse", [18, -16, 2, 3, 2, -4, 1, -2], [10, 9]],
 ];
 
+const tileFunctions = [
+  [4736, "geom_tile_origin_pixels", 0],
+  [4738, "geom_tile_center_pixels", 16],
+];
+
 const expected = [
+  ...tileFunctions.map(([, name]) => name),
   ...pointTransformFunctions.map(([, name]) => name),
   ...quantizationFunctions.map(([, name]) => name),
   "geom_rect_record_buffer",
@@ -140,6 +146,31 @@ for (const [, name, args, expected] of pointTransformFunctions) {
     assert.throws(() => wasmExports[name](translationBase + dst, ...args), WebAssembly.RuntimeError, name);
   }
   assert.deepEqual(rectBytes, before, `${name}: invalid output changed the workspace`);
+}
+
+for (const [, name, inset] of tileFunctions) {
+  rectBytes.fill(0xa5);
+  const src = 1;
+  const dst = rectBytes.length - 8;
+  rectBytes.set([255, 0], src + 6);
+  const before = rectBytes.slice();
+  const run = (out, tile) => wasmExports[name](translationBase + out, translationBase + tile);
+  run(dst, src);
+  assert.deepEqual([0, 4].map((i) => translationMemory.getFloat32(dst + i, true)),
+    [8160 + inset, inset], name);
+  assert.deepEqual(rectBytes.subarray(0, dst), before.subarray(0, dst), name);
+
+  // Simpan x dahulu: tulisannya menimpa byte indeks y sebelum dibaca.
+  rectBytes.set([255, 1], 6);
+  run(5, 0);
+  assert.equal(translationMemory.getFloat32(5, true), 8160 + inset, name);
+  assert.equal(translationMemory.getFloat32(9, true), 255 * 32 + inset, name);
+
+  const after = rectBytes.slice();
+  for (const [out, tile] of [[-1, 0], [dst + 1, 0], [0, -1], [0, dst + 1]]) {
+    assert.throws(() => run(out, tile), WebAssembly.RuntimeError, name);
+    assert.deepEqual(rectBytes, after, `${name}: alamat tidak valid mengubah area kerja`);
+  }
 }
 
 // Alamat tidak sejajar dan delta terpisah.
@@ -402,6 +433,7 @@ if (process.argv[2] === "--original-wat") {
     return `(func $f${id}${name ? ` (export "${name}")` : ""}${body}`;
   };
   const functions = [
+    ...tileFunctions.map(([id, name]) => fn(id, name)),
     ...pointTransformFunctions.map(([id, name]) => fn(id, name)),
     ...quantizationFunctions.map(([id, name]) => fn(id, name)),
     ...layoutFunctions.map(([id, name]) => fn(id, name)),
@@ -444,6 +476,29 @@ if (process.argv[2] === "--original-wat") {
   }
   const { instance: { exports: original } } = await WebAssembly.instantiate(binary);
   const originalBytes = new Uint8Array(original.memory.buffer, 0, rectBytes.length);
+
+  for (const [id, name] of tileFunctions) {
+    let count = 0;
+    const compare = (dst, src, x, y) => {
+      rectBytes.fill(0xa5);
+      rectBytes.set([x, y], src + 6);
+      originalBytes.set(rectBytes);
+      original[name](dst, src);
+      wasmExports[name](translationBase + dst, translationBase + src);
+      assert.deepEqual(rectBytes, originalBytes, `WAT ${id}: dst=${dst}, src=${src}, x=${x}, y=${y}`);
+      count += 1;
+    };
+    // Uji semua pasangan indeks u8 pada rentang terpisah dan tidak sejajar.
+    const last = rectBytes.length - 8;
+    for (let x = 0; x < 256; x += 1) {
+      for (let y = 0; y < 256; y += 1) compare(17, 1, x, y);
+    }
+    // Uji setiap pasangan offset valid, termasuk alias total dan parsial per byte.
+    for (let dst = 0; dst <= last; dst += 1) {
+      for (let src = 0; src <= last; src += 1) compare(dst, src, 255, 1);
+    }
+    console.log(`OK: WAT ${id} (${name}), ${count} kasus identik byte demi byte.`);
+  }
 
   // Semua pasangan offset valid, termasuk alias parsial pada batas byte.
   // Batasi byte ke 0x7e agar setiap jendela f32 masukan berhingga.
