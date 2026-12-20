@@ -90,6 +90,51 @@ pub(crate) unsafe fn tile_set_grid_bounds(tile: *mut u8, x: i32, y: i32, grid: *
     }
 }
 
+/// WAT `3239`: koreksi posisi jangkar render untuk ID item tertentu.
+/// `metadata_offset` berisi offset katalog hanya jika item memiliki offset aktif.
+#[must_use]
+pub fn tile_adjust_render_anchor(
+    [x, y]: [f32; 2],
+    item: i32,
+    flipped: bool,
+    metadata_offset: Option<[i32; 2]>,
+) -> [f32; 2] {
+    let horizontal = |normal, mirrored| if flipped { mirrored } else { normal };
+    match item {
+        652 => [horizontal(-6.0, 6.0) + x, y],
+        12060 => [horizontal(-2.5, 2.5) + x, y + 2.0],
+        12058 | 12854 => [horizontal(-4.0, 6.0) + x, y + 3.0],
+        218 | 4448 | 7738 | 8966 | 9128 | 10776 => [x, y + 1.0],
+        4418 | 6162 | 6164 | 6206 | 11516 => [x, y + 2.0],
+        10896 | 11528 => [x, y + 8.0],
+        6324 => [x, y + 6.0],
+        9196 => [x, y + 5.0],
+        11056 => [x, y + -7.0],
+        _ => match metadata_offset {
+            Some([dx, dy]) => [dx as f32 * horizontal(1.0, -1.0) + x, y + dy as f32],
+            None => [x, y],
+        },
+    }
+}
+
+/// WAT `1725`: hitung jangkar render dari batas `[kiri, atas, kanan, bawah]`,
+/// posisi sel 32×32, dan faktor pergeseran horizontal.
+#[must_use]
+pub fn tile_render_anchor(
+    [left, top, right, bottom]: [f32; 4],
+    shift: f32,
+    flipped: bool,
+    item: i32,
+    metadata_offset: Option<[i32; 2]>,
+) -> [f32; 2] {
+    // Konversi ini memotong ke arah nol dan menjenuhkan, bukan membulatkan ke bawah.
+    let cell_origin = |a: f32, b: f32| (((a + b) * 0.5 * (1.0 / 32.0)) as i32) as f32 * 32.0;
+    let y = (cell_origin(top, bottom) + (bottom - top) * 0.5).floor() + 8.0;
+    let x = shift * if flipped { 2.0 } else { 10.0 }
+        + ((right - left) * 0.5 + cell_origin(left, right)).floor();
+    tile_adjust_render_anchor([x, y], item, flipped, metadata_offset)
+}
+
 /// Fungsi WASM asli `846`: normalkan vektor `(x, y)` di tempat.
 ///
 /// Kedua komponen dibaca sebelum ada penulisan. Panjang nol (termasuk `-0.0`)
@@ -608,6 +653,35 @@ pub fn acosf(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_render_anchor_snaps_with_signed_truncation() {
+        let bounds = [-31.5, 33.25, -0.5, 47.0];
+        assert_eq!(
+            tile_render_anchor(bounds, 1.25, false, 0, None),
+            [27.5, 46.0]
+        );
+        assert_eq!(
+            tile_render_anchor(bounds, 1.25, true, 12058, Some([99, 99])),
+            [23.5, 49.0]
+        );
+    }
+
+    #[test]
+    fn tile_render_anchor_metadata_y_is_not_mirrored() {
+        assert_eq!(
+            tile_adjust_render_anchor([10.0, 20.0], 42, true, Some([3, -4])),
+            [7.0, 16.0]
+        );
+        assert_eq!(
+            tile_adjust_render_anchor([10.0, 20.0], 42, false, Some([3, -4])),
+            [13.0, 16.0]
+        );
+        assert_eq!(
+            tile_adjust_render_anchor([-0.0, -0.0], 42, true, None).map(f32::to_bits),
+            [0x8000_0000; 2]
+        );
+    }
 
     #[test]
     fn tile_pixels_use_unsigned_indices_and_half_cell_offset() {
