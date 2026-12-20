@@ -198,6 +198,59 @@ pub extern "C" fn geom_tile_center_pixels(out: usize, tile: usize) {
     unsafe { crate::geom::tile_to_pixels::<true>(out, tile) }
 }
 
+/// WAT `3239`: koreksi jangkar di area kerja translasi. Jika `active` bukan nol,
+/// `(dx, dy)` adalah offset katalog aktif untuk item yang sedang diproses.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_tile_adjust_render_anchor(
+    out: usize,
+    item: i32,
+    flipped: i32,
+    active: i32,
+    dx: i32,
+    dy: i32,
+) {
+    let out = rect_workspace_ptr(out, 8).cast::<[f32; 2]>();
+    // SAFETY: Area kerja terinisialisasi; kedua komponen berada dalam rentang terperiksa.
+    unsafe {
+        let result = crate::geom::tile_adjust_render_anchor(
+            out.read_unaligned(),
+            item,
+            flipped != 0,
+            (active != 0).then_some([dx, dy]),
+        );
+        out.write_unaligned(result);
+    }
+}
+
+/// WAT `1725`: hitung jangkar dari batas dan faktor geser di area kerja translasi.
+/// Offset katalog diberikan seperti pada `geom_tile_adjust_render_anchor`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_tile_render_anchor(
+    out: usize,
+    bounds: usize,
+    shift: usize,
+    flipped: i32,
+    item: i32,
+    active: i32,
+    dx: i32,
+    dy: i32,
+) {
+    let out = rect_workspace_ptr(out, 8).cast::<[f32; 2]>();
+    let bounds = rect_workspace_ptr(bounds, 16).cast::<[f32; 4]>();
+    let shift = rect_workspace_ptr(shift, 4);
+    // SAFETY: Semua rentang sudah diperiksa. Baca seluruh masukan sebelum menulis.
+    unsafe {
+        let result = crate::geom::tile_render_anchor(
+            bounds.read_unaligned(),
+            shift.read_unaligned(),
+            flipped != 0,
+            item,
+            (active != 0).then_some([dx, dy]),
+        );
+        out.write_unaligned(result);
+    }
+}
+
 /// WAT `1099`: isi rekaman tile; kedua alamat memakai `geom_rect_record_buffer`.
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_tile_set_grid_bounds(tile: usize, x: i32, y: i32, grid: usize) {

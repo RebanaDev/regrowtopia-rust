@@ -50,9 +50,13 @@ const tileFunctions = [
 ];
 
 const [tileBoundsId, tileBoundsName] = [1099, "geom_tile_set_grid_bounds"];
+const [tileAnchorId, tileAnchorName] = [1725, "geom_tile_render_anchor"];
+const [tileAdjustId, tileAdjustName] = [3239, "geom_tile_adjust_render_anchor"];
 
 const expected = [
   tileBoundsName,
+  tileAnchorName,
+  tileAdjustName,
   ...tileFunctions.map(([, name]) => name),
   ...pointTransformFunctions.map(([, name]) => name),
   ...quantizationFunctions.map(([, name]) => name),
@@ -173,6 +177,35 @@ for (const [, name, inset] of tileFunctions) {
   for (const [out, tile] of [[-1, 0], [dst + 1, 0], [0, -1], [0, dst + 1]]) {
     assert.throws(() => run(out, tile), WebAssembly.RuntimeError, name);
     assert.deepEqual(rectBytes, after, `${name}: alamat tidak valid mengubah area kerja`);
+  }
+}
+
+{
+  const runAnchor = (out, bounds, shift) =>
+    wasmExports[tileAnchorName](translationBase + out, translationBase + bounds,
+      translationBase + shift, -1, 12058, 1, 99, 99);
+  rectBytes.fill(0xa5);
+  setFloats(1, [-31.5, 33.25, -0.5, 47.0]);
+  setFloats(21, [1.25]);
+  // Keluaran menimpa sebagian masukan setelah seluruh masukan dibaca.
+  const expected = rectBytes.slice();
+  const view = new DataView(expected.buffer);
+  view.setFloat32(3, 23.5, true);
+  view.setFloat32(7, 49, true);
+  runAnchor(3, 1, 21);
+  assert.deepEqual(rectBytes, expected, tileAnchorName);
+  for (const args of [[-1, 1, 21], [25, 1, 21], [3, -1, 21], [3, 17, 21], [3, 1, -1], [3, 1, 29]]) {
+    assert.throws(() => runAnchor(...args), WebAssembly.RuntimeError, tileAnchorName);
+    assert.deepEqual(rectBytes, expected, tileAnchorName);
+  }
+  setFloats(24, [10, 20]);
+  wasmExports[tileAdjustName](translationBase + 24, 42, -1, -1, 3, -4);
+  assert.deepEqual([24, 28].map((i) => translationMemory.getFloat32(i, true)), [7, 16]);
+  const before = rectBytes.slice();
+  for (const out of [-1, 25]) {
+    assert.throws(() => wasmExports[tileAdjustName](translationBase + out, 42, 0, 1, 3, -4),
+      WebAssembly.RuntimeError, tileAdjustName);
+    assert.deepEqual(rectBytes, before, tileAdjustName);
   }
 }
 
@@ -454,11 +487,12 @@ if (process.argv[2] === "--original-wat") {
     const pattern = new RegExp(`^  \\(func \\(;${id};\\) \\(type \\d+\\)([\\s\\S]*?)(?=^  \\S)`, "m");
     const match = originalWat.match(pattern);
     assert.ok(match, `fungsi WAT ${id} tidak ditemukan`);
-    const body = match[1].replace(/\bcall (538|1418|2656)\b/g, "call $f$1");
+    const body = match[1].replace(/\bcall (538|1418|2656|3239)\b/g, "call $f$1");
     return `(func $f${id}${name ? ` (export "${name}")` : ""}${body}`;
   };
   const functions = [
     fn(tileBoundsId, tileBoundsName),
+    fn(tileAnchorId, tileAnchorName), fn(tileAdjustId, tileAdjustName),
     ...tileFunctions.map(([id, name]) => fn(id, name)),
     ...pointTransformFunctions.map(([id, name]) => fn(id, name)),
     ...quantizationFunctions.map(([id, name]) => fn(id, name)),
@@ -561,6 +595,78 @@ if (process.argv[2] === "--original-wat") {
     scratch.setFloat32(0, value, true);
     return scratch.getUint32(0, true);
   };
+  const renderRef = new DataView(original.memory.buffer);
+  // Katalog sintetis: satu entri 332 byte dengan ID 42. Tidak perlu memuat katalog gim.
+  const catalog = 4096 + 1804;
+  const itemTable = 8192;
+  const entry = itemTable + 42 * 332;
+  const setCatalog = (flag, dx, dy) => {
+    renderRef.setInt32(450388, 4096, true);
+    renderRef.setInt32(catalog + 4, itemTable, true);
+    renderRef.setInt32(catalog + 8, 43, true);
+    renderRef.setUint8(entry + 320, flag);
+    renderRef.setInt32(entry + 324, dx, true);
+    renderRef.setInt32(entry + 328, dy, true);
+  };
+  for (const [id, name] of [[tileAdjustId, tileAdjustName], [tileAnchorId, tileAnchorName]]) {
+    let exact = 0;
+    let nan = 0;
+    const compare = (out, bounds, shift, item, flip, flag, dx, dy) => {
+      originalBytes.set(rectBytes);
+      const active = flag === 1 && item === 42 ? 1 : 0;
+      if (id === tileAnchorId) {
+        original[name](out, bounds, shift, flip, item);
+        wasmExports[name](translationBase + out, translationBase + bounds,
+          translationBase + shift, flip, item, active, dx, dy);
+      } else {
+        original[name](out, item, flip);
+        wasmExports[name](translationBase + out, item, flip, active, dx, dy);
+      }
+      const context = `WAT ${id}: item=${item}, flip=${flip}, out=${out}, bounds=${bounds}, shift=${shift}`;
+      let sameBits = true;
+      for (const offset of [out, out + 4]) {
+        const actual = translationMemory.getUint32(offset, true);
+        const expected = renderRef.getUint32(offset, true);
+        if (actual === expected) continue;
+        assert.ok(Number.isNaN(fromBits(actual)) && Number.isNaN(fromBits(expected)), context);
+        renderRef.setUint32(offset, actual, true);
+        sameBits = false;
+      }
+      assert.deepEqual(rectBytes, originalBytes, context);
+      if (sameBits) exact += 1;
+      else nan += 1;
+    };
+    const fx = [218, 652, 4418, 4448, 6162, 6164, 6206, 6324, 7738, 8966, 9128, 9196,
+      10776, 10896, 11056, 11516, 11528, 12058, 12060, 12854];
+    const ids = new Set([-0x80000000, -1, 0, 41, 42, 43, 0x7fffffff,
+      ...fx.flatMap((item) => [item - 1, item, item + 1])]);
+    for (const [flag, dx, dy] of [[0, 3, -4], [1, 3, -4], [2, 3, -4], [1, 0, 0], [1, -0x80000000, 0x7fffffff]]) {
+      setCatalog(flag, dx, dy);
+      for (const item of ids) {
+        for (const flip of [0, 1, -1]) {
+          rectBytes.fill(0xa5);
+          setFloats(1, [-31.5, 33.25, -0.5, 47]);
+          setFloats(21, [1.25]);
+          setFloats(24, [-0, 20]);
+          compare(24, 1, 21, item, flip, flag, dx, dy);
+        }
+      }
+    }
+    setCatalog(1, 3, -4);
+    // Uji semua offset byte keluaran, termasuk alias dengan batas dan faktor geser.
+    for (let out = 0; out <= 24; out += 1) {
+      for (const bits of [0, 0x80000000, 1, 0x80000001, 0x7f7fffff, 0xff7fffff,
+        0x7f800000, 0xff800000, 0x7fc12345, 0xff812345]) {
+        rectBytes.fill(0xa5);
+        setFloats(1, [-31.5, 33.25, -0.5, 47]);
+        setFloats(21, [1.25]);
+        const edge = id === tileAdjustId ? out : [1, 5, 9, 13, 21][out % 5];
+        translationMemory.setUint32(edge, bits, true);
+        compare(out, 1, 21, 42, out % 2, 1, 3, -4);
+      }
+    }
+    console.log(`OK: WAT ${id} (${name}), ${exact + nan} kasus: ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN.`);
+  }
   const refPointTransform = new DataView(original.memory.buffer);
   for (const [id, name, args] of pointTransformFunctions) {
     let exact = 0;
