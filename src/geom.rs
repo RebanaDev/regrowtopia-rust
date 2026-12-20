@@ -173,6 +173,78 @@ pub fn tile_render_position(
     [x, y]
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) const TILE_RENDER_RECORD_SIZE: usize = 312;
+
+/// Rekaman katalog padat WAT `2111`/`3239`, diindeks dengan ID i32 bertanda.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) const TILE_CATALOG_ENTRY_SIZE: usize = 332;
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) struct TileRenderCatalog<'a>(pub(crate) &'a [[u8; TILE_CATALOG_ENTRY_SIZE]]);
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl TileRenderCatalog<'_> {
+    fn entry(&self, item: i32) -> Option<&[u8; TILE_CATALOG_ENTRY_SIZE]> {
+        self.0.get(usize::try_from(item).ok()?)
+    }
+
+    pub(crate) fn layout_flags(&self, item: i32) -> u8 {
+        self.entry(item).map_or(0, |entry| entry[164])
+    }
+
+    pub(crate) fn anchor_offset(&self, item: i32) -> Option<[i32; 2]> {
+        let entry = self.entry(item)?;
+        (entry[320] == 1).then(|| {
+            let load = |offset| i32::from_le_bytes(entry[offset..offset + 4].try_into().unwrap());
+            [load(324), load(328)]
+        })
+    }
+}
+
+/// WAT `2111`: pertahankan urutan baca/tulis saat keluaran menimpa rekaman.
+///
+/// # Safety
+/// `out` menunjuk ke 8 byte yang dapat ditulis dan `record` ke 312 byte
+/// terinisialisasi yang dapat dibaca. Keduanya boleh tidak sejajar dan saling
+/// bertumpang tindih, tetapi tidak boleh diakses bersamaan dari thread lain.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) unsafe fn tile_render_position_from_record(
+    out: *mut f32,
+    record: *const u8,
+    layout_flags: impl FnOnce() -> u8,
+    anchor_offset: impl FnOnce(i32) -> Option<[i32; 2]>,
+) {
+    // SAFETY: Kontrak pemanggil mencakup semua offset; tidak ada referensi ke area alias.
+    unsafe {
+        let load = |offset| record.add(offset).cast::<f32>().read_unaligned();
+        let base_x = load(56);
+        let offset_x = load(88);
+        let mut y = load(92) + load(60);
+        out.add(1).write_unaligned(y);
+        out.write_unaligned(offset_x + base_x);
+
+        // Penulisan awal bisa mengubah mode, ID, dan masukan jangkar.
+        if record.add(277).read() == 1 {
+            let shift = load(304);
+            let flipped = record.add(132).read() != 0;
+            let item = record.add(96).cast::<i32>().read_unaligned();
+            let bounds = record.add(72).cast::<[f32; 4]>().read_unaligned();
+            // Scratch WAT 1725/3239 terpisah dari area alias.
+            let [anchor_x, anchor_y] =
+                tile_render_anchor(bounds, shift, flipped, item, anchor_offset(item));
+            out.write_unaligned(anchor_x);
+            y = anchor_y;
+            out.add(1).write_unaligned(y);
+        }
+
+        // Skala dibaca ulang sesudah seluruh penulisan sebelumnya.
+        if layout_flags() & 8 != 0 {
+            out.add(1).write_unaligned(load(308) * -32.0 + y);
+        }
+    }
+}
+
 /// Fungsi WASM asli `846`: normalkan vektor `(x, y)` di tempat.
 ///
 /// Kedua komponen dibaca sebelum ada penulisan. Panjang nol (termasuk `-0.0`)
@@ -691,6 +763,44 @@ pub fn acosf(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_catalog_uses_separate_ids_after_aliased_write() {
+        let mut entries = [[0; TILE_CATALOG_ENTRY_SIZE]; 3];
+        entries[0][164] = 8;
+        entries[1][320] = 2;
+        entries[2][320] = 1;
+        entries[2][324..328].copy_from_slice(&3_i32.to_le_bytes());
+        entries[2][328..332].copy_from_slice(&(-4_i32).to_le_bytes());
+        let catalog = TileRenderCatalog(&entries);
+        assert_eq!(catalog.layout_flags(-1), 0);
+        assert_eq!(catalog.layout_flags(0), 8);
+        assert_eq!(catalog.anchor_offset(1), None);
+        assert_eq!(catalog.anchor_offset(2), Some([3, -4]));
+        assert_eq!(catalog.anchor_offset(3), None);
+
+        let mut record = [0_u8; 312];
+        for (offset, value) in [(56, f32::from_bits(2)), (308, 0.25)] {
+            record[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+        }
+        record[96] = 1;
+        record[277] = 1;
+        let src = record.as_mut_ptr();
+        // SAFETY: Kedua rentang berada dalam rekaman lokal yang terinisialisasi.
+        unsafe {
+            tile_render_position_from_record(
+                src.add(96).cast(),
+                src,
+                || catalog.layout_flags(0),
+                |item| catalog.anchor_offset(item),
+            );
+        }
+        assert_eq!(f32::from_ne_bytes(record[96..100].try_into().unwrap()), 3.0);
+        assert_eq!(
+            f32::from_ne_bytes(record[100..104].try_into().unwrap()),
+            -4.0
+        );
+    }
 
     #[test]
     fn tile_render_anchor_snaps_with_signed_truncation() {
