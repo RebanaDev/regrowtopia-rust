@@ -173,6 +173,30 @@ pub fn tile_render_position(
     [x, y]
 }
 
+/// WAT `455` (jalur umum): hitung batas atlas sprite dalam satuan piksel.
+/// Hasil berurutan `[u0, v0, u1, v1]`; flip menukar ujung sumbu tanpa
+/// mengurutkannya ulang. Nilai tidak dijepit atau dinormalisasi.
+#[must_use]
+pub fn sprite_atlas_uv_pixels(
+    [width, height]: [f32; 2],
+    [column, row]: [i32; 2],
+    inset: i32,
+    [flip_u, flip_v]: [bool; 2],
+) -> [f32; 4] {
+    // WAT menggandakan inset sebagai i32 sebelum konversi ke f32.
+    let doubled = inset.wrapping_mul(2) as f32;
+    let inset = inset as f32;
+    let axis = |size: f32, cell: i32, flip: bool| {
+        let start = size * cell as f32 + inset;
+        // Pertahankan urutan operasi: pembulatan dapat menghilangkan lebar sel.
+        let end = (size + start) - doubled;
+        if flip { [end, start] } else { [start, end] }
+    };
+    let [u0, u1] = axis(width, column, flip_u);
+    let [v0, v1] = axis(height, row, flip_v);
+    [u0, v0, u1, v1]
+}
+
 #[cfg(target_arch = "wasm32")]
 pub(crate) const TILE_RENDER_RECORD_SIZE: usize = 312;
 
@@ -763,6 +787,43 @@ pub fn acosf(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sprite_atlas_uv_applies_inset_and_independent_flips() {
+        for (flip, expected) in [
+            ([false, false], [65.0, 49.0, 95.0, 63.0]),
+            ([true, false], [95.0, 49.0, 65.0, 63.0]),
+            ([false, true], [65.0, 63.0, 95.0, 49.0]),
+            ([true, true], [95.0, 63.0, 65.0, 49.0]),
+        ] {
+            assert_eq!(
+                sprite_atlas_uv_pixels([32.0, 16.0], [2, 3], 1, flip),
+                expected
+            );
+        }
+        // Inset besar tidak dijepit, meskipun kedua ujungnya bersilangan.
+        assert_eq!(
+            sprite_atlas_uv_pixels([3.0, 2.0], [-2, 1], 4, [false; 2]),
+            [-2.0, 6.0, -7.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn sprite_atlas_uv_preserves_wrapping_and_f32_rounding() {
+        assert_eq!(
+            sprite_atlas_uv_pixels([32.0, 16.0], [0, 0], i32::MIN, [false; 2]),
+            [-2147483648.0; 4]
+        );
+        assert_eq!(
+            sprite_atlas_uv_pixels([1.0, 1.0], [16_777_216, 0], 1, [false; 2]),
+            [16_777_216.0, 1.0, 16_777_214.0, 0.0]
+        );
+        assert_eq!(
+            sprite_atlas_uv_pixels([-f32::from_bits(1), 1.0], [0, 0], 0, [true, false])[0]
+                .to_bits(),
+            0x8000_0001
+        );
+    }
 
     #[test]
     fn tile_catalog_uses_separate_ids_after_aliased_write() {

@@ -79,6 +79,30 @@ fn rect_buffer_ptr<const N: usize>(buffer: *mut [u8; N], address: usize, len: us
     }
 }
 
+/// Tulis batas UV piksel WAT `455` ke 16 byte di `geom_rect_translate_buffer`.
+/// Ukuran sel diteruskan langsung; setiap flag flip nonnol membalik satu sumbu.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_sprite_atlas_uv_pixels(
+    out: usize,
+    width: f32,
+    height: f32,
+    column: i32,
+    row: i32,
+    inset: i32,
+    flip_u: i32,
+    flip_v: i32,
+) {
+    let out = rect_workspace_ptr(out, 16).cast::<[f32; 4]>();
+    let bounds = crate::geom::sprite_atlas_uv_pixels(
+        [width, height],
+        [column, row],
+        inset,
+        [flip_u != 0, flip_v != 0],
+    );
+    // SAFETY: Keempat f32 muat dalam rentang yang sudah diperiksa, termasuk alamat tak sejajar.
+    unsafe { out.write_unaligned(bounds) }
+}
+
 const RECT_RECORD_CAPACITY: usize = 80;
 static mut RECT_RECORD_BUFFER: [u8; RECT_RECORD_CAPACITY] = [0; RECT_RECORD_CAPACITY];
 
