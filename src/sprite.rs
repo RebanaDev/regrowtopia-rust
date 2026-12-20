@@ -26,6 +26,28 @@ impl AtlasSprite {
     /// tekstur nonpositif menghasilkan `None`.
     #[must_use]
     pub fn unrotated_quad(self) -> Option<[[f32; 4]; 4]> {
+        self.quad(None)
+    }
+
+    /// Jalur tanpa rotasi dengan penjajaran ke kisi layar WAT 1217 aktif.
+    /// `pixels` dan `units` adalah pembilang dan penyebut WAT 1245 untuk tiap
+    /// sumbu `[x, y]`. Bila salah satunya nonpositif, faktor sumbu itu 1.
+    /// Setiap tepi dibulatkan ke atas secara terpisah; UV tidak berubah.
+    #[must_use]
+    pub fn unrotated_snapped_quad(
+        self,
+        pixels: [i32; 2],
+        units: [i32; 2],
+    ) -> Option<[[f32; 4]; 4]> {
+        let [px, py] = pixels;
+        let [ux, uy] = units;
+        self.quad(Some([
+            screen_grid_factor(px, ux),
+            screen_grid_factor(py, uy),
+        ]))
+    }
+
+    fn quad(self, grid: Option<[f32; 2]>) -> Option<[[f32; 4]; 4]> {
         if self.scale == [0.0; 2]
             || self.image_size.into_iter().any(|size| size <= 0)
             || self.texture_size.into_iter().any(|size| size <= 0)
@@ -48,8 +70,14 @@ impl AtlasSprite {
         let [x, y] = self.position;
         let [sx, sy] = self.scale;
         let [w, h] = self.cell_size;
-        let [left, right] = axis_bounds(x, w, sx, ax, self.anchor == 0);
-        let [top, bottom] = axis_bounds(y, h, sy, ay, self.anchor == 0);
+        let mut horizontal = axis_bounds(x, w, sx, ax, self.anchor == 0);
+        let mut vertical = axis_bounds(y, h, sy, ay, self.anchor == 0);
+        if let Some([gx, gy]) = grid {
+            horizontal = horizontal.map(|edge| snap_edge(edge, gx));
+            vertical = vertical.map(|edge| snap_edge(edge, gy));
+        }
+        let [left, right] = horizontal;
+        let [top, bottom] = vertical;
         let [u0, v0, u1, v1] =
             crate::geom::sprite_atlas_uv_pixels(self.cell_size, self.cell, self.inset, self.flip);
         let [iw, ih] = self.image_size.map(|n| n as f32);
@@ -69,6 +97,20 @@ impl AtlasSprite {
             [left, bottom, u0, v1],
         ])
     }
+}
+
+fn screen_grid_factor(pixels: i32, units: i32) -> f32 {
+    if pixels > 0 && units > 0 {
+        pixels as f32 / units as f32
+    } else {
+        1.0
+    }
+}
+
+fn snap_edge(edge: f32, factor: f32) -> f32 {
+    // WAT 1217 mempromosikan faktor f32 dan tepi ke f64 sebelum mengalikan.
+    let factor = f64::from(factor);
+    ((f64::from(edge) * factor).ceil() / factor) as f32
 }
 
 fn axis_bounds(position: f32, size: f32, scale: f32, alignment: u8, anchor_zero: bool) -> [f32; 2] {
@@ -122,6 +164,56 @@ mod tests {
                 [132.0, 64.0, 65.0 / 256.0, 65.0 / 128.0],
                 [68.0, 64.0, 95.0 / 256.0, 65.0 / 128.0],
             ])
+        );
+    }
+
+    #[test]
+    fn snap_memakai_faktor_f32_dan_produk_f64_tanpa_mengubah_uv() {
+        let input = AtlasSprite {
+            position: [3.0, -0.25],
+            scale: [1.0; 2],
+            cell_size: [3.0, 0.5],
+            anchor: 0,
+            ..sprite()
+        };
+        // Dalam f32, 3 * (1/3) tepat 1; dalam f64 hasilnya sedikit di atas 1.
+        let snapped = input.unrotated_snapped_quad([1, 2], [3, 1]).unwrap();
+        assert_eq!(snapped.map(|[x, _, _, _]| x), [6.0, 9.0, 9.0, 6.0]);
+        assert_eq!(
+            snapped.map(|[_, y, _, _]| y.to_bits()),
+            [
+                (-0.0_f32).to_bits(),
+                (-0.0_f32).to_bits(),
+                0.5_f32.to_bits(),
+                0.5_f32.to_bits(),
+            ]
+        );
+        let uv_bits = |quad: [[f32; 4]; 4]| quad.map(|[_, _, u, v]| [u.to_bits(), v.to_bits()]);
+        assert_eq!(uv_bits(snapped), uv_bits(input.unrotated_quad().unwrap()));
+    }
+
+    #[test]
+    fn faktor_nonpositif_kembali_ke_kisi_satuan_per_sumbu() {
+        let input = AtlasSprite {
+            position: [2.25, -1.25],
+            scale: [-1.0, 0.0],
+            cell_size: [4.0, 6.0],
+            anchor: 0,
+            ..sprite()
+        };
+        let xy = |pixels, units| {
+            input
+                .unrotated_snapped_quad(pixels, units)
+                .unwrap()
+                .map(|[x, y, _, _]| [x, y])
+        };
+        assert_eq!(
+            xy([0, 2], [1, 1]),
+            [[3.0, -1.0], [-1.0, -1.0], [-1.0, -1.0], [3.0, -1.0]]
+        );
+        assert_eq!(
+            xy([2, 2], [1, -1]),
+            [[2.5, -1.0], [-1.5, -1.0], [-1.5, -1.0], [2.5, -1.0]]
         );
     }
 
