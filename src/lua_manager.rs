@@ -4,7 +4,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::lua::{DispatchArg, LuaError, LuaHost, LuaSandbox, LuaSandboxConfig, LuaStatus};
+use crate::lua::{
+    DispatchArg, InputType, LuaError, LuaHost, LuaSandbox, LuaSandboxConfig, LuaStatus,
+};
 
 /// Satu entri skrip di dalam [`LuaManager`].
 struct Entry {
@@ -106,6 +108,119 @@ impl LuaManager {
         Ok(handled)
     }
 
+    /// Kirim `OnProtonEvent(id, event, value)` ke semua skrip.
+    pub fn dispatch_proton_event(
+        &mut self,
+        id: &str,
+        event: &str,
+        value: f64,
+    ) -> Result<bool, LuaError> {
+        let mut handled = false;
+        for entry in &mut self.entries {
+            if entry.sandbox.status() == LuaStatus::Running
+                && entry.sandbox.dispatch_proton_event(id, event, value)?
+            {
+                handled = true;
+            }
+        }
+        Ok(handled)
+    }
+
+    /// Kirim `OnProtonResult(id, operation, success, reason)` ke semua skrip.
+    pub fn dispatch_proton_result(
+        &mut self,
+        id: &str,
+        operation: &str,
+        success: bool,
+        reason: &str,
+    ) -> Result<bool, LuaError> {
+        let mut handled = false;
+        for entry in &mut self.entries {
+            if entry.sandbox.status() == LuaStatus::Running
+                && entry
+                    .sandbox
+                    .dispatch_proton_result(id, operation, success, reason)?
+            {
+                handled = true;
+            }
+        }
+        Ok(handled)
+    }
+
+    /// Kirim `OnProtonAnimation(id, property)` ke semua skrip.
+    pub fn dispatch_proton_animation(
+        &mut self,
+        id: &str,
+        property: &str,
+    ) -> Result<bool, LuaError> {
+        let mut handled = false;
+        for entry in &mut self.entries {
+            if entry.sandbox.status() == LuaStatus::Running
+                && entry.sandbox.dispatch_proton_animation(id, property)?
+            {
+                handled = true;
+            }
+        }
+        Ok(handled)
+    }
+
+    /// Kirim `OnUI(id, event, value)` ke semua skrip.
+    pub fn dispatch_ui(&mut self, id: &str, event: &str, value: f64) -> Result<bool, LuaError> {
+        let mut handled = false;
+        for entry in &mut self.entries {
+            if entry.sandbox.status() == LuaStatus::Running
+                && entry.sandbox.dispatch_ui(id, event, value)?
+            {
+                handled = true;
+            }
+        }
+        Ok(handled)
+    }
+
+    /// Kirim `OnInput(kind, x, y)` ke semua skrip.
+    pub fn dispatch_input(&mut self, kind: InputType, x: f64, y: f64) -> Result<bool, LuaError> {
+        let mut handled = false;
+        for entry in &mut self.entries {
+            if entry.sandbox.status() == LuaStatus::Running
+                && entry.sandbox.dispatch_input(kind, x, y)?
+            {
+                handled = true;
+            }
+        }
+        Ok(handled)
+    }
+
+    /// Kirim `OnSendPacket(kind, text)` ke semua skrip.
+    pub fn dispatch_send_packet(&mut self, kind: i64, text: &str) -> Result<bool, LuaError> {
+        let mut handled = false;
+        for entry in &mut self.entries {
+            if entry.sandbox.status() == LuaStatus::Running
+                && entry.sandbox.dispatch_send_packet(kind, text)?
+            {
+                handled = true;
+            }
+        }
+        Ok(handled)
+    }
+
+    /// Kirim `OnDialogResult(text)` ke semua skrip.
+    pub fn dispatch_dialog_result(&mut self, text: &str) -> Result<bool, LuaError> {
+        let mut handled = false;
+        for entry in &mut self.entries {
+            if entry.sandbox.status() == LuaStatus::Running
+                && entry.sandbox.dispatch_dialog_result(text)?
+            {
+                handled = true;
+            }
+        }
+        Ok(handled)
+    }
+
+    /// Kirim `OnVariant(variants)` dengan tabel 0-indeks ke semua skrip.
+    pub fn dispatch_variant(&mut self, variants: &[DispatchArg]) -> Result<bool, LuaError> {
+        self.dispatch_variants("OnVariant", variants)
+    }
+
     /// Status tiap skrip.
     pub fn statuses(&self) -> Vec<LuaStatus> {
         self.entries.iter().map(|e| e.sandbox.status()).collect()
@@ -115,7 +230,7 @@ impl LuaManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lua::{ClientSettings, InputType, LocalPlayer, PlayerInfo, Screen};
+    use crate::lua::{ClientSettings, LocalPlayer, PlayerInfo, Screen};
 
     struct TestHost;
 
@@ -226,58 +341,20 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_on_proton_event() {
+    fn dispatch_proton_event_typed() {
         let mut manager = LuaManager::new(host());
         manager
             .add_script(config(
                 "pe",
-                "Script.On('OnProtonEvent', 'w', function(id, event, value) got = id..':'..event..':'..value end)",
+                "Script.On('OnProtonEvent', 'w', function(id, event, value) got = id..':'..event..':'..tostring(value); return true end)",
             ))
             .unwrap();
-        let args = [
-            DispatchArg::Str("btn"),
-            DispatchArg::Str("click"),
-            DispatchArg::Num(1.0),
-        ];
-        let _ = manager.dispatch("OnProtonEvent", &args).unwrap();
+        let handled = manager.dispatch_proton_event("btn", "click", 1.0).unwrap();
+        assert!(handled, "handler ProtonEvent membalas");
     }
 
     #[test]
-    fn dispatch_on_ui() {
-        let mut manager = LuaManager::new(host());
-        manager
-            .add_script(config(
-                "ui_h",
-                "Script.On('OnUI', 'h', function(id, event, value) got = id..':'..event end)",
-            ))
-            .unwrap();
-        let args = [
-            DispatchArg::Str("slider"),
-            DispatchArg::Str("change"),
-            DispatchArg::Num(0.5),
-        ];
-        let _ = manager.dispatch("OnUI", &args).unwrap();
-    }
-
-    #[test]
-    fn dispatch_on_input() {
-        let mut manager = LuaManager::new(host());
-        manager
-            .add_script(config(
-                "inp",
-                "Script.On('OnInput', 'h', function(kind, x, y) got = kind..':'..x..':'..y end)",
-            ))
-            .unwrap();
-        let args = [
-            DispatchArg::Num(0.0), // PointerDown
-            DispatchArg::Num(100.0),
-            DispatchArg::Num(200.0),
-        ];
-        let _ = manager.dispatch("OnInput", &args).unwrap();
-    }
-
-    #[test]
-    fn dispatch_on_proton_result() {
+    fn dispatch_proton_result_typed() {
         let mut manager = LuaManager::new(host());
         manager
             .add_script(config(
@@ -285,13 +362,84 @@ mod tests {
                 "Script.On('OnProtonResult', 'e', function(id, op, ok, reason) got = id..':'..op end)",
             ))
             .unwrap();
-        let args = [
-            DispatchArg::Str("reactor"),
-            DispatchArg::Str("spin"),
-            DispatchArg::Bool(true),
-            DispatchArg::Str("ok"),
-        ];
-        let _ = manager.dispatch("OnProtonResult", &args).unwrap();
+        let _ = manager
+            .dispatch_proton_result("reactor", "spin", true, "ok")
+            .unwrap();
+    }
+
+    #[test]
+    fn dispatch_proton_animation_typed() {
+        let mut manager = LuaManager::new(host());
+        manager
+            .add_script(config(
+                "pa",
+                "Script.On('OnProtonAnimation', 'e', function(id, prop) got = id..':'..prop end)",
+            ))
+            .unwrap();
+        let _ = manager.dispatch_proton_animation("box", "open").unwrap();
+    }
+
+    #[test]
+    fn dispatch_ui_typed() {
+        let mut manager = LuaManager::new(host());
+        manager
+            .add_script(config(
+                "ui_h",
+                "Script.On('OnUI', 'h', function(id, event, value) got = id..':'..event end)",
+            ))
+            .unwrap();
+        let _ = manager.dispatch_ui("slider", "change", 0.5).unwrap();
+    }
+
+    #[test]
+    fn dispatch_input_typed() {
+        let mut manager = LuaManager::new(host());
+        manager
+            .add_script(config(
+                "inp",
+                "Script.On('OnInput', 'h', function(kind, x, y) got = tostring(kind)..':'..x..':'..y end)",
+            ))
+            .unwrap();
+        let _ = manager
+            .dispatch_input(InputType::PointerDown, 100.0, 200.0)
+            .unwrap();
+    }
+
+    #[test]
+    fn dispatch_send_packet_typed() {
+        let mut manager = LuaManager::new(host());
+        manager
+            .add_script(config(
+                "sp",
+                "Script.On('OnSendPacket', 'h', function(kind, text) got = tostring(kind)..':'..text end)",
+            ))
+            .unwrap();
+        let _ = manager.dispatch_send_packet(3, "{}").unwrap();
+    }
+
+    #[test]
+    fn dispatch_dialog_result_typed() {
+        let mut manager = LuaManager::new(host());
+        manager
+            .add_script(config(
+                "dr",
+                "Script.On('OnDialogResult', 'h', function(text) got = text end)",
+            ))
+            .unwrap();
+        let _ = manager.dispatch_dialog_result("ya").unwrap();
+    }
+
+    #[test]
+    fn dispatch_variant_typed() {
+        let mut manager = LuaManager::new(host());
+        manager
+            .add_script(config(
+                "vv",
+                "Script.On('OnVariant', 'h', function(v) got = v[0] end)",
+            ))
+            .unwrap();
+        let variants = [DispatchArg::Str("Console"), DispatchArg::Num(1.0)];
+        let _ = manager.dispatch_variant(&variants).unwrap();
     }
 
     #[test]

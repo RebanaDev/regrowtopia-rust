@@ -87,6 +87,7 @@ pub enum InputType {
 #[derive(Debug, Clone, Copy)]
 pub enum DispatchArg<'a> {
     Str(&'a str),
+    Int(i64),
     Num(f64),
     Bool(bool),
 }
@@ -1470,6 +1471,7 @@ impl LuaSandbox {
             .iter()
             .map(|arg| match arg {
                 DispatchArg::Str(s) => Ok(Value::String(self.lua.create_string(s)?)),
+                DispatchArg::Int(i) => Ok(Value::Integer(*i)),
                 DispatchArg::Num(n) => Ok(Value::Number(*n)),
                 DispatchArg::Bool(b) => Ok(Value::Boolean(*b)),
             })
@@ -1501,6 +1503,7 @@ impl LuaSandbox {
         for (index, arg) in variants.iter().enumerate() {
             let value = match arg {
                 DispatchArg::Str(s) => Value::String(self.lua.create_string(s)?),
+                DispatchArg::Int(i) => Value::Integer(*i),
                 DispatchArg::Num(n) => Value::Number(*n),
                 DispatchArg::Bool(b) => Value::Boolean(*b),
             };
@@ -1513,6 +1516,96 @@ impl LuaSandbox {
             handled |= result == Some(true);
         }
         Ok(handled)
+    }
+
+    /// Kirim `OnProtonEvent(id, event, value)`.
+    pub fn dispatch_proton_event(
+        &mut self,
+        id: &str,
+        event: &str,
+        value: f64,
+    ) -> Result<bool, LuaError> {
+        self.dispatch(
+            "OnProtonEvent",
+            &[
+                DispatchArg::Str(id),
+                DispatchArg::Str(event),
+                DispatchArg::Num(value),
+            ],
+        )
+    }
+
+    /// Kirim `OnProtonResult(id, operation, success, reason)`.
+    pub fn dispatch_proton_result(
+        &mut self,
+        id: &str,
+        operation: &str,
+        success: bool,
+        reason: &str,
+    ) -> Result<bool, LuaError> {
+        self.dispatch(
+            "OnProtonResult",
+            &[
+                DispatchArg::Str(id),
+                DispatchArg::Str(operation),
+                DispatchArg::Bool(success),
+                DispatchArg::Str(reason),
+            ],
+        )
+    }
+
+    /// Kirim `OnProtonAnimation(id, property)`.
+    pub fn dispatch_proton_animation(
+        &mut self,
+        id: &str,
+        property: &str,
+    ) -> Result<bool, LuaError> {
+        self.dispatch(
+            "OnProtonAnimation",
+            &[DispatchArg::Str(id), DispatchArg::Str(property)],
+        )
+    }
+
+    /// Kirim `OnUI(id, event, value)`.
+    pub fn dispatch_ui(&mut self, id: &str, event: &str, value: f64) -> Result<bool, LuaError> {
+        self.dispatch(
+            "OnUI",
+            &[
+                DispatchArg::Str(id),
+                DispatchArg::Str(event),
+                DispatchArg::Num(value),
+            ],
+        )
+    }
+
+    /// Kirim `OnInput(kind, x, y)`.
+    pub fn dispatch_input(&mut self, kind: InputType, x: f64, y: f64) -> Result<bool, LuaError> {
+        self.dispatch(
+            "OnInput",
+            &[
+                DispatchArg::Int(kind as i64),
+                DispatchArg::Num(x),
+                DispatchArg::Num(y),
+            ],
+        )
+    }
+
+    /// Kirim `OnSendPacket(kind, text)`.
+    pub fn dispatch_send_packet(&mut self, kind: i64, text: &str) -> Result<bool, LuaError> {
+        self.dispatch(
+            "OnSendPacket",
+            &[DispatchArg::Int(kind), DispatchArg::Str(text)],
+        )
+    }
+
+    /// Kirim `OnDialogResult(text)`.
+    pub fn dispatch_dialog_result(&mut self, text: &str) -> Result<bool, LuaError> {
+        self.dispatch("OnDialogResult", &[DispatchArg::Str(text)])
+    }
+
+    /// Kirim `OnVariant(variants)` dengan tabel 0-indeks.
+    pub fn dispatch_variant(&mut self, variants: &[DispatchArg]) -> Result<bool, LuaError> {
+        self.dispatch_variants("OnVariant", variants)
     }
 }
 
