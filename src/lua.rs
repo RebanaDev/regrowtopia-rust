@@ -101,6 +101,19 @@ pub enum LuaScalar {
     Str(String),
 }
 
+impl LuaScalar {
+    /// Tulis nilai ke tabel Lua.
+    fn write(&self, table: &rlua::Table, key: &str) -> Result<(), LuaError> {
+        match self {
+            LuaScalar::Nil => table.set(key, Value::Nil),
+            LuaScalar::Bool(b) => table.set(key, *b),
+            LuaScalar::Int(i) => table.set(key, *i),
+            LuaScalar::Num(n) => table.set(key, *n),
+            LuaScalar::Str(s) => table.set(key, s.clone()),
+        }
+    }
+}
+
 /// Satu pasangan kunci-nilai data host.
 pub type LuaField = (String, LuaScalar);
 
@@ -1312,23 +1325,7 @@ impl LuaSandbox {
                 let h = host_gw.borrow();
                 let t = ctx.create_table()?;
                 for (k, v) in h.get_world() {
-                    match v {
-                        LuaScalar::Nil => {
-                            t.set(k, Value::Nil)?;
-                        }
-                        LuaScalar::Bool(b) => {
-                            t.set(k, b)?;
-                        }
-                        LuaScalar::Int(i) => {
-                            t.set(k, i)?;
-                        }
-                        LuaScalar::Num(n) => {
-                            t.set(k, n)?;
-                        }
-                        LuaScalar::Str(s) => {
-                            t.set(k, s)?;
-                        }
-                    }
+                    v.write(&t, &k)?;
                 }
                 Ok(t)
             })?,
@@ -1342,23 +1339,7 @@ impl LuaSandbox {
                     Some(fields) => {
                         let t = ctx.create_table()?;
                         for (k, v) in fields {
-                            match v {
-                                LuaScalar::Nil => {
-                                    t.set(k, Value::Nil)?;
-                                }
-                                LuaScalar::Bool(b) => {
-                                    t.set(k, b)?;
-                                }
-                                LuaScalar::Int(i) => {
-                                    t.set(k, i)?;
-                                }
-                                LuaScalar::Num(n) => {
-                                    t.set(k, n)?;
-                                }
-                                LuaScalar::Str(s) => {
-                                    t.set(k, s)?;
-                                }
-                            }
+                            v.write(&t, &k)?;
                         }
                         Ok(Value::Table(t))
                     }
@@ -1497,6 +1478,38 @@ impl LuaSandbox {
         for pair in event_table.pairs::<String, Function>() {
             let (_name, callback) = pair?;
             let result: Option<bool> = callback.call(rlua::MultiValue::from_vec(values.clone()))?;
+            handled |= result == Some(true);
+        }
+        Ok(handled)
+    }
+
+    /// Kirim daftar varian (tabel 0-indeks, seperti `OnVariant` asli).
+    ///
+    /// Elemen ke-0 adalah nama event, elemen berikutnya datanya. Nilai balik
+    /// `true` menandakan varian ditangani (mis. diblokir).
+    pub fn dispatch_variants(
+        &mut self,
+        event: &str,
+        variants: &[DispatchArg],
+    ) -> Result<bool, LuaError> {
+        let globals = self.lua.globals();
+        let hooks: rlua::Table = globals.get("__hooks")?;
+        let Some(event_table) = hooks.get::<_, Option<rlua::Table>>(event)? else {
+            return Ok(false);
+        };
+        let list = self.lua.create_table()?;
+        for (index, arg) in variants.iter().enumerate() {
+            let value = match arg {
+                DispatchArg::Str(s) => Value::String(self.lua.create_string(s)?),
+                DispatchArg::Num(n) => Value::Number(*n),
+                DispatchArg::Bool(b) => Value::Boolean(*b),
+            };
+            list.raw_set(index, value)?;
+        }
+        let mut handled = false;
+        for pair in event_table.pairs::<String, Function>() {
+            let (_name, callback) = pair?;
+            let result: Option<bool> = callback.call(list.clone())?;
             handled |= result == Some(true);
         }
         Ok(handled)
@@ -1808,6 +1821,30 @@ mod tests {
         assert!(handled, "nilai balik true harus diteruskan");
         let received: String = sandbox.lua.globals().get("received").unwrap();
         assert_eq!(received, "btn:click:1.0");
+    }
+
+    #[test]
+    fn dispatch_variants_mengirim_tabel_nol_indeks() {
+        let host: Rc<RefCell<dyn LuaHost>> = Rc::new(RefCell::new(TestHost));
+        let config = LuaSandboxConfig {
+            name: "variants".into(),
+            source: r#"
+                seen = nil
+                Script.On("OnVariant", "watch", function(v)
+                    seen = v[0] .. ':' .. tostring(v[1])
+                    return true
+                end)
+            "#
+            .into(),
+            start_time_ms: 0.0,
+        };
+        let mut sandbox = LuaSandbox::new(config, host).unwrap();
+        sandbox.load_script().unwrap();
+        let variants = [DispatchArg::Str("Console"), DispatchArg::Str("halo")];
+        let handled = sandbox.dispatch_variants("OnVariant", &variants).unwrap();
+        assert!(handled);
+        let seen: String = sandbox.lua.globals().get("seen").unwrap();
+        assert_eq!(seen, "Console:halo");
     }
 
     #[test]
