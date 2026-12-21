@@ -82,6 +82,14 @@ pub enum InputType {
     PointerDrag = 3,
 }
 
+/// Satu argumen event host untuk [`LuaSandbox::dispatch`].
+#[derive(Debug, Clone, Copy)]
+pub enum DispatchArg<'a> {
+    Str(&'a str),
+    Num(f64),
+    Bool(bool),
+}
+
 /// State internal timer (hanya primitif, referensi Lua disimpan di state Lua).
 #[allow(dead_code)]
 struct TimerInfo {
@@ -1122,6 +1130,33 @@ impl LuaSandbox {
     pub fn status(&self) -> LuaStatus {
         self.status
     }
+
+    /// Kirim event host ke hook Lua yang terdaftar (mis. `OnProtonEvent`).
+    ///
+    /// Argumen Lua diberikan berurutan. Nilai balik `true` dari salah satu
+    /// callback menandakan event ditangani (mis. paket diblokir).
+    pub fn dispatch(&mut self, event: &str, args: &[DispatchArg]) -> Result<bool, LuaError> {
+        let globals = self.lua.globals();
+        let hooks: rlua::Table = globals.get("__hooks")?;
+        let Some(event_table) = hooks.get::<_, Option<rlua::Table>>(event)? else {
+            return Ok(false);
+        };
+        let values: Vec<Value> = args
+            .iter()
+            .map(|arg| match arg {
+                DispatchArg::Str(s) => Ok(Value::String(self.lua.create_string(s)?)),
+                DispatchArg::Num(n) => Ok(Value::Number(*n)),
+                DispatchArg::Bool(b) => Ok(Value::Boolean(*b)),
+            })
+            .collect::<Result<_, LuaError>>()?;
+        let mut handled = false;
+        for pair in event_table.pairs::<String, Function>() {
+            let (_name, callback) = pair?;
+            let result: Option<bool> = callback.call(rlua::MultiValue::from_vec(values.clone()))?;
+            handled |= result == Some(true);
+        }
+        Ok(handled)
+    }
 }
 
 #[cfg(test)]
@@ -1383,5 +1418,33 @@ mod tests {
         sandbox
             .load_script()
             .expect("Proton.Set/Get harus konsisten");
+    }
+
+    #[test]
+    fn dispatch_mengirim_event_ke_hook_lua() {
+        let host: Rc<RefCell<dyn LuaHost>> = Rc::new(RefCell::new(TestHost));
+        let config = LuaSandboxConfig {
+            name: "dispatch".into(),
+            source: r#"
+                received = nil
+                Script.On("OnProtonEvent", "watch", function(id, event, value)
+                    received = id .. ':' .. event .. ':' .. value
+                    return true
+                end)
+            "#
+            .into(),
+            start_time_ms: 0.0,
+        };
+        let mut sandbox = LuaSandbox::new(config, host).unwrap();
+        sandbox.load_script().unwrap();
+        let args = [
+            DispatchArg::Str("btn"),
+            DispatchArg::Str("click"),
+            DispatchArg::Num(1.0),
+        ];
+        let handled = sandbox.dispatch("OnProtonEvent", &args).unwrap();
+        assert!(handled, "nilai balik true harus diteruskan");
+        let received: String = sandbox.lua.globals().get("received").unwrap();
+        assert_eq!(received, "btn:click:1.0");
     }
 }
