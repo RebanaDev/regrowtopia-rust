@@ -592,6 +592,7 @@ impl LuaSandbox {
             })?,
         )?;
         let host_u7 = Rc::clone(&host);
+        let host_u_create = Rc::clone(&host);
         ui_table.set(
             "Set",
             lua.create_function(move |ctx, (_id, props): (String, rlua::Table)| {
@@ -600,6 +601,18 @@ impl LuaSandbox {
                 let globals = ctx.globals();
                 let elements: rlua::Table = globals.get("__ui_elements")?;
                 elements.set(_id, props)?;
+                Ok(())
+            })?,
+        )?;
+        ui_table.set(
+            "Create",
+            lua.create_function(move |ctx, (_kind, id, props): (String, String, rlua::Table)| {
+                let h = host_u_create.clone();
+                let h = h.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__ui_elements")?;
+                elements.set(id.clone(), props)?;
                 Ok(())
             })?,
         )?;
@@ -667,34 +680,6 @@ impl LuaSandbox {
                 Ok(0u32)
             })?,
         )?;
-        let host_p6 = Rc::clone(&host);
-        proton_table.set(
-            "Checkbox",
-            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
-                let _h = host_p6.borrow();
-                Ok(0u32)
-            })?,
-        )?;
-        let host_p7 = Rc::clone(&host);
-        proton_table.set(
-            "Container",
-            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
-                let _h = host_p7.borrow();
-                Ok(0u32)
-            })?,
-        )?;
-        let host_p8 = Rc::clone(&host);
-        proton_table.set(
-            "DefineComponent",
-            lua.create_function(move |ctx, (_name, definition): (String, rlua::Table)| {
-                let _h = host_p8.borrow();
-                let globals = ctx.globals();
-                let defs: rlua::Table = globals.get("__component_defs")?;
-                let id: u32 = defs.raw_len() as u32 + 1;
-                defs.set(id, definition)?;
-                Ok(id)
-            })?,
-        )?;
         let host_p9 = Rc::clone(&host);
         let sleep_p9 = sleep_until.clone();
         proton_table.set(
@@ -707,58 +692,82 @@ impl LuaSandbox {
         )?;
         let host_p10 = Rc::clone(&host);
         proton_table.set(
-            "GetComponent",
-            lua.create_function(move |_, _id: u32| {
-                let _h = host_p10.borrow();
-                Ok(Value::Nil)
+            "Checkbox",
+            lua.create_function(move |ctx, (_id, props): (String, rlua::Table)| {
+                let h = host_p10.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__proton_elements")?;
+                elements.set(_id.clone(), props)?;
+                Ok(0u32)
             })?,
         )?;
         let host_p11 = Rc::clone(&host);
         proton_table.set(
-            "RemoveComponent",
-            lua.create_function(move |_, (_id, _name): (Value, Value)| {
-                let _h = host_p11.borrow();
-                Ok(())
+            "Container",
+            lua.create_function(move |ctx, (_id, props): (String, rlua::Table)| {
+                let h = host_p11.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__proton_elements")?;
+                elements.set(_id.clone(), props)?;
+                Ok(0u32)
             })?,
         )?;
         let host_p12 = Rc::clone(&host);
         proton_table.set(
-            "Set",
-            lua.create_function(move |_, (_id, _props): (Value, rlua::Table)| {
+            "RemoveComponent",
+            lua.create_function(move |_, (_id, _name): (Value, Value)| {
                 let _h = host_p12.borrow();
-                Ok(true)
+                Ok(())
             })?,
         )?;
         let host_p13 = Rc::clone(&host);
         proton_table.set(
-            "Animate",
+            "Set",
             lua.create_function(move |_, (_id, _props): (Value, rlua::Table)| {
                 let _h = host_p13.borrow();
-                Ok(0u32)
+                Ok(true)
             })?,
         )?;
         let host_p14 = Rc::clone(&host);
         proton_table.set(
-            "StopAnimation",
-            lua.create_function(move |_, _id: Value| {
+            "Animate",
+            lua.create_function(move |_, (_id, _props): (Value, rlua::Table)| {
                 let _h = host_p14.borrow();
-                Ok(())
+                Ok(0u32)
             })?,
         )?;
         let host_p15 = Rc::clone(&host);
+        let host_p_create = Rc::clone(&host);
+        proton_table.set(
+            "StopAnimation",
+            lua.create_function(move |_, _id: Value| {
+                let _h = host_p15.borrow();
+                Ok(())
+            })?,
+        )?;
         proton_table.set(
             "Create",
-            lua.create_function(move |_, _type: String| {
-                let _h = host_p15.borrow();
+            lua.create_function(move |ctx, (_kind, id, props): (String, String, rlua::Table)| {
+                let h = host_p_create.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__proton_elements")?;
+                elements.set(id.clone(), props)?;
                 Ok(0u32)
             })?,
         )?;
         let host_p16 = Rc::clone(&host);
         proton_table.set(
             "DefineComponent",
-            lua.create_function(move |_, (_name, _definition): (String, rlua::Table)| {
+            lua.create_function(move |ctx, (_name, definition): (String, rlua::Table)| {
                 let _h = host_p16.borrow();
-                Ok(())
+                let globals = ctx.globals();
+                let defs: rlua::Table = globals.get("__component_defs")?;
+                let id: u32 = defs.raw_len() as u32 + 1;
+                defs.set(id, definition)?;
+                Ok(id)
             })?,
         )?;
         let host_p17 = Rc::clone(&host);
