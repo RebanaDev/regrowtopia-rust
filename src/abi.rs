@@ -14,6 +14,9 @@ use crate::mat4::{self, Mat4};
 use crate::uno::{COLORS, Card, Kind, Phase, Player, Uno};
 use std::cell::RefCell;
 
+#[cfg(feature = "sprite-webgl")]
+mod sprite_webgl;
+
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_vec2_length(x: f32, y: f32) -> f32 {
     vec2_length(x, y)
