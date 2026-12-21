@@ -857,6 +857,54 @@ pub fn acosf(x: f32) -> f32 {
     value + value
 }
 
+/// WAT `390`: geser `current` menuju `target` paling jauh `max_delta`.
+///
+/// Struktur `select` WAT dipertahankan: bila `target < current` keluarannya
+/// `max(target, current - max_delta)`, selain itu `min(target, current + max_delta)`.
+#[must_use]
+pub fn move_towards(current: f32, target: f32, max_delta: f32) -> f32 {
+    if target < current {
+        let low = current - max_delta;
+        if target > low { target } else { low }
+    } else {
+        let high = max_delta + current;
+        if target < high { target } else { high }
+    }
+}
+
+/// WAT `393`: geser sudut (derajat, wrap 360) menuju `target` paling jauh
+/// `max_delta`, memilih arah putar terpendek.
+///
+/// Langkah = `min(max_delta, |target - current|)`. Bila selisih sudut (`|delta|`,
+/// sebelum pemilihan arah) kurang dari 180, gerak biasa naik/turun. Bila `|delta|`
+/// minimal 180, gerak "menurun" (current - step) dibalik menjadi arah naik dan
+/// hasil akhir di-wrap: loop `>= 360` dikurangi 360, dan hasil di bawah 0 ditambah 360.
+#[must_use]
+pub fn move_towards_angle(current: f32, target: f32, max_delta: f32) -> f32 {
+    let delta_abs = (target - current).abs();
+    let step = if max_delta > delta_abs {
+        delta_abs
+    } else {
+        max_delta
+    };
+    if delta_abs < 180.0 {
+        if target > current {
+            current + step
+        } else {
+            current - step
+        }
+    } else if target < current {
+        let mut angle = current + step;
+        while angle >= 360.0 {
+            angle += -360.0;
+        }
+        angle
+    } else {
+        let angle = current - step;
+        if angle < 0.0 { angle + 360.0 } else { angle }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1305,5 +1353,52 @@ mod tests {
         let values: Vec<f32> = samples.iter().map(|&x| acosf(x)).collect();
         assert!(values.windows(2).all(|w| w[0] > w[1]));
         assert!((acosf(0.5) - core::f32::consts::FRAC_PI_3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn move_towards_matches_wat() {
+        // Referensi dari harness wasm2wat+node pada badan WAT 390.
+        let cases: [(f32, f32, f32, f32); 7] = [
+            (10.0, 0.0, 3.0, 7.0),
+            (0.0, 10.0, 3.0, 3.0),
+            (10.0, 12.0, 3.0, 12.0),
+            (0.0, 0.0, 3.0, 0.0),
+            (5.0, 5.0, 3.0, 5.0),
+            (100.0, 0.0, 5.0, 95.0),
+            (0.0, 100.0, 5.0, 5.0),
+        ];
+        for (current, target, max_delta, expected) in cases {
+            assert_eq!(
+                move_towards(current, target, max_delta).to_bits(),
+                expected.to_bits(),
+                "move_towards({current}, {target}, {max_delta})"
+            );
+        }
+    }
+
+    #[test]
+    fn move_towards_angle_matches_wat() {
+        // Referensi dari harness wasm2wat+node pada badan WAT 393.
+        let cases: [(f32, f32, f32, f32); 12] = [
+            (350.0, 10.0, 30.0, 20.0),
+            (10.0, 350.0, 30.0, 340.0),
+            (10.0, 50.0, 30.0, 40.0),
+            (50.0, 10.0, 30.0, 20.0),
+            (0.0, 200.0, 30.0, 330.0),
+            (200.0, 0.0, 30.0, 230.0),
+            (170.0, 180.0, 30.0, 180.0),
+            (180.0, 170.0, 30.0, 170.0),
+            (100.0, 100.0, 30.0, 100.0),
+            (300.0, 10.0, 10.0, 310.0),
+            (10.0, 300.0, 10.0, 0.0),
+            (359.0, 1.0, 5.0, 4.0),
+        ];
+        for (current, target, max_delta, expected) in cases {
+            assert_eq!(
+                move_towards_angle(current, target, max_delta).to_bits(),
+                expected.to_bits(),
+                "move_towards_angle({current}, {target}, {max_delta})"
+            );
+        }
     }
 }

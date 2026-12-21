@@ -6,9 +6,10 @@
 
 use crate::geom::{
     TILE_CATALOG_ENTRY_SIZE, TILE_RENDER_RECORD_SIZE, TileRenderCatalog, acosf, atan2f, cos_kernel,
-    rect_expand, rect_from_xywh, rect_overlaps, rect_record_size, rect_translate_scalars,
-    signed_to_unit, sin_kernel, tile_render_position_from_record, translate_rect_in_place,
-    vec2_angle_degrees, vec2_distance, vec2_length, vec2_normalize_in_place,
+    move_towards, move_towards_angle, rect_expand, rect_from_xywh, rect_overlaps, rect_record_size,
+    rect_translate_scalars, signed_to_unit, sin_kernel, tile_render_position_from_record,
+    translate_rect_in_place, vec2_angle_degrees, vec2_distance, vec2_length,
+    vec2_normalize_in_place,
 };
 use crate::mat4::{self, Mat4};
 use crate::uno::{COLORS, Card, Kind, Phase, Player, Uno};
@@ -42,6 +43,18 @@ pub extern "C" fn geom_acosf(x: f32) -> f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_vec2_angle_degrees(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     vec2_angle_degrees(ax, ay, bx, by)
+}
+
+/// WAT 390: geser `current` menuju `target` paling jauh `max_delta`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_move_towards(current: f32, target: f32, max_delta: f32) -> f32 {
+    move_towards(current, target, max_delta)
+}
+
+/// WAT 393: geser sudut (derajat, wrap 360) menuju `target` paling jauh `max_delta`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_move_towards_angle(current: f32, target: f32, max_delta: f32) -> f32 {
+    move_towards_angle(current, target, max_delta)
 }
 
 #[unsafe(no_mangle)]

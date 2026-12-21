@@ -101,6 +101,8 @@ const expected = [
   "geom_atan2f",
   "geom_acosf",
   "geom_vec2_angle_degrees",
+  "geom_move_towards",
+  "geom_move_towards_angle",
   "geom_rect_overlaps",
   "geom_rect_translate",
   "geom_rect_translate_scalars",
@@ -828,6 +830,22 @@ assert.equal(wasmExports.geom_acosf(0), 1.5707962512969970703125);
 assert.equal(wasmExports.geom_acosf(-0), 1.5707962512969970703125);
 assert.ok(Number.isNaN(wasmExports.geom_acosf(2)), "acosf di luar [-1, 1] harus NaN");
 assert.ok(Number.isNaN(wasmExports.geom_acosf(NaN)));
+
+// WAT 390/393: move_towards dan move_towards_angle.
+assert.equal(wasmExports.geom_move_towards(10, 0, 3), 7);
+assert.equal(wasmExports.geom_move_towards(0, 10, 3), 3);
+assert.equal(wasmExports.geom_move_towards(10, 12, 3), 12);
+assert.equal(wasmExports.geom_move_towards(100, 0, 5), 95);
+assert.equal(wasmExports.geom_move_towards(0, 100, 5), 5);
+assert.equal(wasmExports.geom_move_towards_angle(350, 10, 30), 20);
+assert.equal(wasmExports.geom_move_towards_angle(10, 350, 30), 340);
+assert.equal(wasmExports.geom_move_towards_angle(10, 50, 30), 40);
+assert.equal(wasmExports.geom_move_towards_angle(50, 10, 30), 20);
+assert.equal(wasmExports.geom_move_towards_angle(0, 200, 30), 330);
+assert.equal(wasmExports.geom_move_towards_angle(200, 0, 30), 230);
+assert.equal(wasmExports.geom_move_towards_angle(300, 10, 10), 310);
+assert.equal(wasmExports.geom_move_towards_angle(10, 300, 10), 0);
+assert.equal(wasmExports.geom_move_towards_angle(359, 1, 5), 4);
 
 const colorBase = wasmExports.color_hsv_buffer();
 const colorBytes = new Uint8Array(wasmExports.memory.buffer, colorBase, 16);
