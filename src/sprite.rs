@@ -1,4 +1,4 @@
-//! Geometri sprite atlas: jalur umum WAT 455 → 1217 dan jalur gambar penuh WAT 1981.
+//! Dispatch dan geometri sprite atlas untuk WAT 455, 1217, dan 1981.
 
 /// Masukan geometri; ukuran sel sprite (f32) berbeda dari ukuran gambar (i32)
 /// yang dipakai untuk menormalkan koordinat pada tekstur penyimpanan.
@@ -88,24 +88,160 @@ impl AtlasSprite {
         {
             return None;
         }
+        let [horizontal, vertical] = self.bounds()?;
+        Some(self.quad_from_bounds(horizontal, vertical, self.uv_pixels(), grid, rotation))
+    }
+
+    fn bounds(self) -> Option<[[f32; 2]; 2]> {
         let [ax, ay] = anchor_alignment(self.anchor)?;
         let [x, y] = self.position;
         let [sx, sy] = self.scale;
         let [w, h] = self.cell_size;
-        let mut horizontal = axis_bounds(x, w, sx, ax, self.anchor == 0);
-        let mut vertical = axis_bounds(y, h, sy, ay, self.anchor == 0);
+        Some([
+            axis_bounds(x, w, sx, ax, self.anchor == 0),
+            axis_bounds(y, h, sy, ay, self.anchor == 0),
+        ])
+    }
+
+    fn uv_pixels(self) -> [f32; 4] {
+        crate::geom::sprite_atlas_uv_pixels(self.cell_size, self.cell, self.inset, self.flip)
+    }
+
+    fn quad_from_bounds(
+        self,
+        mut horizontal: [f32; 2],
+        mut vertical: [f32; 2],
+        uv_pixels: [f32; 4],
+        grid: Option<[[i32; 2]; 2]>,
+        rotation: Option<SpriteRotation>,
+    ) -> [[f32; 4]; 4] {
         if let Some([[px, py], [ux, uy]]) = grid {
             let gx = screen_grid_factor(px, ux);
             let gy = screen_grid_factor(py, uy);
             horizontal = horizontal.map(|edge| snap_edge(edge, gx));
             vertical = vertical.map(|edge| snap_edge(edge, gy));
         }
-        let uv_pixels =
-            crate::geom::sprite_atlas_uv_pixels(self.cell_size, self.cell, self.inset, self.flip);
-        Some(atlas_vertices(
+        atlas_vertices(
             quad_corners(horizontal, vertical, rotation),
             atlas_uv(self.image_size, self.texture_size, uv_pixels),
-        ))
+        )
+    }
+}
+
+/// Masukan WAT 455 di luar state tekstur dan kisi layar.
+#[derive(Clone, Copy, Debug)]
+pub struct SpriteDraw {
+    pub atlas: AtlasSprite,
+    pub pivot: [f32; 2],
+    pub degrees: f32,
+    /// Warna masukan WAT: `0xBBGGRRAA`.
+    pub color: u32,
+}
+
+/// Handle nol berarti tidak ada batch. Jika keduanya nonnol, batch eksplisit
+/// menang. Setiap pasangan memuat `(handle, gerbang snap)`.
+#[derive(Clone, Copy, Debug)]
+pub struct SpriteDispatchTarget {
+    pub explicit_batch: (u32, u8),
+    pub default_batch: (u32, u8),
+    /// Slot virtual tekstur diketahui menunjuk ke WAT 4789.
+    pub immediate_is_4789: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum SpriteDispatch {
+    Skipped,
+    Fast(FastAtlasQuad),
+    AtlasBatch {
+        vertices: [[f32; 4]; 4],
+        color: u32,
+    },
+    /// WAT 1981 akan memanggil target virtual yang tidak diketahui.
+    DeferFastVirtual,
+    /// Jalur atlas umum memanggil slot virtual dengan batas sebelum snap.
+    DeferAtlasVirtual {
+        bounds: [f32; 4],
+        uv_pixels: [f32; 4],
+    },
+    /// Jangkar atlas umum tak dikenal: hasil bergantung pada kait diagnostik WAT.
+    DeferAnchorDiagnostic,
+}
+
+impl SpriteDraw {
+    /// Reproduksi prioritas WAT 455 dan keluarkan geometri yang didukung.
+    /// Tidak memanggil GPU, kait diagnostik, atau pengelola batch.
+    #[must_use]
+    pub fn dispatch(
+        self,
+        context: FastAtlasContext,
+        target: SpriteDispatchTarget,
+    ) -> SpriteDispatch {
+        let atlas = self.atlas;
+        if atlas.scale == [0.0; 2] {
+            return SpriteDispatch::Skipped;
+        }
+        let (batch, batch_snap_gate) = if target.explicit_batch.0 != 0 {
+            target.explicit_batch
+        } else {
+            target.default_batch
+        };
+        if atlas.cell_size == atlas.image_size.map(|n| n as f32) && !atlas.flip[0] && !atlas.flip[1]
+        {
+            let fast_target = if batch != 0 {
+                FastAtlasTarget::Batch {
+                    snap_gate: batch_snap_gate,
+                }
+            } else if target.immediate_is_4789 {
+                FastAtlasTarget::Immediate
+            } else {
+                return SpriteDispatch::DeferFastVirtual;
+            };
+            // WAT 455 tidak meneruskan indeks sel atau inset ke 1981.
+            return FastAtlasSprite {
+                position: atlas.position,
+                scale: atlas.scale,
+                image_size: atlas.image_size,
+                texture_size: atlas.texture_size,
+                anchor: atlas.anchor,
+                pivot: self.pivot,
+                degrees: self.degrees,
+                color: self.color,
+            }
+            .quad(context, fast_target)
+            .map_or(SpriteDispatch::Skipped, SpriteDispatch::Fast);
+        }
+
+        let Some([horizontal, vertical]) = atlas.bounds() else {
+            return SpriteDispatch::DeferAnchorDiagnostic;
+        };
+        let uv_pixels = atlas.uv_pixels();
+        if batch == 0 {
+            return SpriteDispatch::DeferAtlasVirtual {
+                bounds: [horizontal[0], vertical[0], horizontal[1], vertical[1]],
+                uv_pixels,
+            };
+        }
+        if context.missing_texture()
+            || atlas
+                .image_size
+                .into_iter()
+                .chain(atlas.texture_size)
+                .any(|n| n <= 0)
+            || batch_culled(vertical, self.color, context.max_y)
+        {
+            return SpriteDispatch::Skipped;
+        }
+        let grid = (context.snap_gate == 1 && batch_snap_gate == 1).then_some(context.grid);
+        SpriteDispatch::AtlasBatch {
+            vertices: atlas.quad_from_bounds(
+                horizontal,
+                vertical,
+                uv_pixels,
+                grid,
+                SpriteRotation::from_degrees(self.pivot, self.degrees),
+            ),
+            color: batch_color(self.color, context.blend_mode),
+        }
     }
 }
 
@@ -178,7 +314,7 @@ impl FastAtlasSprite {
             None => [[x + 0.0, x + w], [y + 0.0, y + h]],
         };
         let alpha = self.color & 255;
-        if (context.texture_id == 2_000_000_000 && context.texture_name_len == 0)
+        if context.missing_texture()
             || (matches!(target, FastAtlasTarget::Batch { .. })
                 && self
                     .image_size
@@ -223,18 +359,10 @@ impl FastAtlasSprite {
                 };
                 (None, FastAtlasColor::Immediate(fixed))
             }
-            FastAtlasTarget::Batch { .. } => {
-                let [r, g, b] = if context.blend_mode == 2 {
-                    let factor = alpha as f32 / 255.0;
-                    [r, g, b].map(|channel| (factor * channel as f32) as u32)
-                } else {
-                    [r, g, b]
-                };
-                (
-                    SpriteRotation::from_degrees(self.pivot, self.degrees),
-                    FastAtlasColor::Batch(r | (g << 8) | (b << 16) | (alpha << 24)),
-                )
-            }
+            FastAtlasTarget::Batch { .. } => (
+                SpriteRotation::from_degrees(self.pivot, self.degrees),
+                FastAtlasColor::Batch(batch_color(self.color, context.blend_mode)),
+            ),
         };
         let mut uv = atlas_uv(self.image_size, self.texture_size, [0.0, 0.0, w, h]);
         // Jalur langsung tidak menolak ukuran gambar nol. Nyatakan hasil 0/0
@@ -251,6 +379,27 @@ impl FastAtlasSprite {
             color,
         })
     }
+}
+
+impl FastAtlasContext {
+    fn missing_texture(self) -> bool {
+        self.texture_id == 2_000_000_000 && self.texture_name_len == 0
+    }
+}
+
+fn batch_culled([top, bottom]: [f32; 2], color: u32, max_y: f32) -> bool {
+    bottom < 0.0 || color & 255 == 0 || top > max_y
+}
+
+fn batch_color(color: u32, blend_mode: i32) -> u32 {
+    let alpha = color & 255;
+    let mut rgb = [8, 16, 24].map(|shift| (color >> shift) & 255);
+    if blend_mode == 2 {
+        let factor = alpha as f32 / 255.0;
+        rgb = rgb.map(|channel| (factor * channel as f32) as u32);
+    }
+    let [r, g, b] = rgb;
+    r | (g << 8) | (b << 16) | (alpha << 24)
 }
 
 fn anchor_alignment(anchor: i32) -> Option<[u8; 2]> {
@@ -370,6 +519,102 @@ fn axis_bounds(position: f32, size: f32, scale: f32, alignment: u8, anchor_zero:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dispatch_fixture() -> (SpriteDraw, FastAtlasContext, SpriteDispatchTarget) {
+        (
+            SpriteDraw {
+                atlas: AtlasSprite {
+                    position: [3.25, 4.25],
+                    scale: [1.0; 2],
+                    cell_size: [32.0, 16.0],
+                    anchor: 0,
+                    ..sprite()
+                },
+                pivot: [0.0; 2],
+                degrees: -0.0,
+                color: 0xc8643280,
+            },
+            FastAtlasContext {
+                texture_id: 1,
+                texture_name_len: 0,
+                max_y: 10.0,
+                blend_mode: 2,
+                texture_flags: 0,
+                snap_gate: 1,
+                grid: [[1; 2]; 2],
+            },
+            SpriteDispatchTarget {
+                explicit_batch: (0, 0),
+                default_batch: (0, 0),
+                immediate_is_4789: true,
+            },
+        )
+    }
+
+    #[test]
+    fn dispatch_mendahulukan_skala_dan_jalur_cepat() {
+        let (mut draw, context, mut target) = dispatch_fixture();
+        draw.atlas.image_size = [32, 16];
+        draw.atlas.flip = [false; 2];
+        draw.atlas.anchor = -1;
+        draw.atlas.scale = [-0.0, 0.0];
+        assert!(matches!(
+            draw.dispatch(context, target),
+            SpriteDispatch::Skipped
+        ));
+        draw.atlas.scale[1] = 1.0;
+        assert!(matches!(
+            draw.dispatch(context, target),
+            SpriteDispatch::Fast(_)
+        ));
+        target.immediate_is_4789 = false;
+        assert!(matches!(
+            draw.dispatch(context, target),
+            SpriteDispatch::DeferFastVirtual
+        ));
+        draw.atlas.flip[1] = true;
+        assert!(matches!(
+            draw.dispatch(context, target),
+            SpriteDispatch::DeferAnchorDiagnostic
+        ));
+    }
+
+    #[test]
+    fn dispatch_batch_eksplisit_mengalahkan_fallback_dan_culling_sebelum_snap() {
+        let (mut draw, mut context, mut target) = dispatch_fixture();
+        draw.atlas.flip = [true, false];
+        target.default_batch = (2, 1);
+        let SpriteDispatch::AtlasBatch { vertices, color } = draw.dispatch(context, target) else {
+            panic!("batch fallback tidak dipilih");
+        };
+        assert_eq!(vertices[0][..2], [4.0, 5.0]);
+        assert_eq!(color, 0x80643219);
+        target.explicit_batch = (u32::MAX, 2);
+        let SpriteDispatch::AtlasBatch { vertices, .. } = draw.dispatch(context, target) else {
+            panic!("batch eksplisit tidak dipilih");
+        };
+        assert_eq!(vertices[0][..2], [3.25, 4.25]);
+        target.explicit_batch.1 = 1;
+        context.max_y = 4.25;
+        assert!(matches!(
+            draw.dispatch(context, target),
+            SpriteDispatch::AtlasBatch { .. }
+        ));
+        context.max_y = 4.0;
+        assert!(matches!(
+            draw.dispatch(context, target),
+            SpriteDispatch::Skipped
+        ));
+        target.explicit_batch.0 = 0;
+        target.default_batch.0 = 0;
+        assert!(matches!(
+            draw.dispatch(context, target),
+            SpriteDispatch::DeferAtlasVirtual {
+                bounds: [3.25, 4.25, 35.25, 20.25],
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn jalur_gambar_penuh_memisahkan_pivot_dan_warna_per_target() {

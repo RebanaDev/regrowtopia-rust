@@ -56,6 +56,7 @@ const rotatedQuadName = "geom_sprite_atlas_rotated_quad";
 const angleQuadName = "geom_sprite_atlas_angle_quad";
 const spriteQuadBufferName = "geom_sprite_atlas_quad_buffer";
 const fastQuadName = "geom_sprite_atlas_fast_quad";
+const dispatchName = "geom_sprite_atlas_dispatch";
 const fastQuadBufferName = "geom_sprite_atlas_fast_buffer";
 const [tileBoundsId, tileBoundsName] = [1099, "geom_tile_set_grid_bounds"];
 const [tileAnchorId, tileAnchorName] = [1725, "geom_tile_render_anchor"];
@@ -202,6 +203,45 @@ const fastDefaults = {
 const runFastQuad = (dst, c) => wasmExports[fastQuadName](fastQuadBase + dst,
   ...c.position, ...c.scale, ...c.image, ...c.texture, c.anchor, ...c.pivot, c.degrees,
   c.color, c.batch, c.textureId, c.nameLen, c.maxY, c.blend, c.flags, ...c.gates, ...c.grid);
+const dispatchDefaults = {
+  ...fastDefaults, cellSize: null, cell: [2, 3], inset: 1, flips: [0, 0],
+  explicit: 0, fallback: 0, known: 1, explicitSnap: 0, fallbackSnap: 0,
+};
+const runDispatch = (dst, c) => wasmExports[dispatchName](fastQuadBase + dst,
+  ...c.position, ...c.scale, ...(c.cellSize ?? c.image), ...c.cell, c.inset,
+  Number(!!c.flips[0]) | (Number(!!c.flips[1]) << 1), ...c.image, ...c.texture, c.anchor,
+  ...c.pivot, c.degrees, c.color, c.explicit, c.fallback, c.known,
+  c.textureId, c.nameLen, c.maxY, c.blend, c.flags, c.gates[0], c.explicitSnap, c.fallbackSnap, ...c.grid);
+{
+  const common = { cellSize: [8, 4], anchor: 0 };
+  const original = fastQuadBytes.slice();
+  const view = new DataView(fastQuadBytes.buffer, fastQuadBytes.byteOffset, 96);
+  for (const [overrides, status, size] of [
+    [{ scale: [-0, 0], anchor: -1, fallback: 2 }, 0, 0],
+    [{ explicit: -1, known: 0, anchor: -1 }, 1, 80],
+    [{}, 2, 80], [{ color: -1 }, 3, 80],
+    [{ ...common, fallback: 2 }, 4, 80],
+    [{ known: 0 }, 5, 0], [{ ...common, color: 0 }, 6, 32],
+    [{ ...common, anchor: 9, fallback: 2, color: 0 }, 7, 0],
+    [{ ...common, fallback: 2, color: 0 }, 0, 0],
+  ]) {
+    fastQuadBytes.fill(0xa5);
+    assert.equal(runDispatch(1, { ...dispatchDefaults, ...overrides }), status, dispatchName);
+    assert.equal(fastQuadBytes[0], 0xa5, dispatchName);
+    assert.ok(fastQuadBytes.subarray(1 + size).every((n) => n === 0xa5), dispatchName);
+    if (status === 6) {
+      assert.deepEqual(Array.from({ length: 8 }, (_, i) => view.getFloat32(1 + i * 4, true)),
+        [10, 20, 26, 22, 17, 13, 23, 15], dispatchName);
+    }
+  }
+  const before = fastQuadBytes.slice();
+  for (const dst of [-1, 17, 96]) {
+    assert.throws(() => runDispatch(dst, { ...dispatchDefaults, scale: [0, 0] }), WebAssembly.RuntimeError);
+  }
+  assert.deepEqual(fastQuadBytes, before, dispatchName);
+  fastQuadBytes.set(original);
+  console.log(`OK: ${dispatchName}, seluruh kode hasil, batas defer, dan 3 trap ABI.`);
+}
 {
   const vertices = [[-22, 16, 0, 1], [42, 16, 0.5, 1], [42, 24, 0.5, 0.75], [-22, 24, 0, 0.75]];
   for (const [overrides, status, fixed, packed, shift] of [
@@ -942,8 +982,8 @@ if (process.argv[2] === "--original-wat") {
       1062: "unexpectedGrowth", 386: "f386", 382: "f382", 1162: "captureBatch" }),
     `(type $loadTexture (func (param i32)))
      (type $fastDispatch (func (param i32 i32 i32 i32 f32 i32)))
-     (table 2 funcref)
-     (elem (i32.const 0) $f4789 $discard1)
+     (table 3 funcref)
+     (elem (i32.const 0) $f4789 $discard1 $captureFastVirtual)
      (func $discard0)
      (func $discard1 (param i32))
      (func $discard2 (param i32 i32))
@@ -973,8 +1013,42 @@ if (process.argv[2] === "--original-wat") {
        i32.const 5180 i32.const 1 i32.store)`,
   ];
   fastReference[0] = fastReference[0].replace("call_indirect (type 21)", "call_indirect (type $fastDispatch)");
+  // Jalankan WAT 455 utuh. Kait menangkap batas persis di titik dispatch
+  // virtual, atau meneruskan jalur yang didukung ke WAT 1981 dan 1217 asli.
+  const dispatchReference = [
+    link(455, { 1981: "dispatchFast", 1217: "dispatchBatch", 2: "captureDiagnostic",
+      8: "diagnosticResult", 365: "discard1" }, dispatchName)
+      .replace("global.get 10", "global.get $diagnosticFlag")
+      .replace("call_indirect (type 21)", "call $captureAtlasVirtual"),
+    `(global $diagnosticFlag i32 (i32.const 4900))
+     (func $captureDiagnostic (param i32 i32 i32)
+       i32.const 4900 i32.const 1 i32.store
+       i32.const 5192 i32.const 7 i32.store)
+     (func $diagnosticResult (param i32) (result i32) i32.const 0)
+     (func $captureFastVirtual (param i32 i32 i32 i32 f32 i32)
+       i32.const 5192 i32.const 5 i32.store)
+     (func $captureAtlasVirtual (param i32 i32 i32 i32 f32 i32 i32)
+       i32.const 5000 local.get 1 i32.const 16 memory.copy
+       i32.const 5016 local.get 2 i32.const 16 memory.copy
+       i32.const 5192 i32.const 6 i32.store)
+     (func $selectBatchGate (param i32)
+       local.get 0 if
+         i32.const 8233 local.get 0 i32.load8_u offset=41 i32.store8
+       end)
+     (func $dispatchFast (param i32 f32 f32 i32 i32 i32 f32 i32 i32)
+       i32.const 5192 i32.const 1 i32.store
+       local.get 8 call $selectBatchGate
+       local.get 0 local.get 1 local.get 2 local.get 3 local.get 4
+       local.get 5 local.get 6 local.get 7 local.get 8 call $f1981)
+     (func $dispatchBatch (param i32 i32 i32 i32 i32 f32 i32)
+       i32.const 5192 i32.const 4 i32.store
+       local.get 0 call $selectBatchGate
+       local.get 0 local.get 1 local.get 2 local.get 3 local.get 4
+       local.get 5 local.get 6 call $f1217)`,
+  ];
   const functions = [
     spriteAtlasReference,
+    ...dispatchReference,
     spriteQuadReference,
     ...fastReference,
     ...[382, 386, 820, 822, 857, 1245, 2666, 2667].map((id) => fn(id)),
@@ -1011,7 +1085,7 @@ if (process.argv[2] === "--original-wat") {
   }
   // Tujuh halaman juga mencakup slot state warna asli di alamat 441888.
   const reference = `(module (memory (export "memory") 7)
-    (global (mut i32) (i32.const 458752))
+    (global (export "stackPointer") (mut i32) (i32.const 458752))
     (data (i32.const ${tableStart}) "${table}")
     ${functions.join("\n")})`;
   const temp = mkdtempSync(join(tmpdir(), "regrowtopia-geometry-"));
@@ -1033,8 +1107,9 @@ if (process.argv[2] === "--original-wat") {
     const image = 1024, scale = 1200, pivot = 1208, batch = 4096, vtable = 5300;
     const int = (addr, value) => view.setInt32(addr, value, true);
     const float = (addr, value) => view.setFloat32(addr, value, true);
-    const runReference = (c) => {
+    const runReference = (c, dispatch = false) => {
       capture.fill(0);
+      int(5192, 0);
       int(image, vtable);
       int(vtable + 16, 0);
       int(vtable + 32, 1);
@@ -1056,7 +1131,31 @@ if (process.argv[2] === "--original-wat") {
       view.setUint8(8192 + 41, c.gates[1]);
       c.scale.forEach((n, i) => float(scale + i * 4, n));
       c.pivot.forEach((n, i) => float(pivot + i * 4, n));
-      original[fastQuadName](image, ...c.position, scale, c.anchor, c.color, c.degrees, pivot, c.batch ? batch : 0);
+      if (dispatch) {
+        const fallback = 4200;
+        new Uint8Array(original.memory.buffer, fallback, 48).set(
+          new Uint8Array(original.memory.buffer, batch, 48));
+        view.setUint8(batch + 41, c.explicitSnap);
+        view.setUint8(fallback + 41, c.fallbackSnap);
+        int(449424, c.fallback ? fallback : 0);
+        int(vtable + 16, c.known ? 0 : 2);
+        (c.cellSize ?? c.image).forEach((n, i) => float(image + 96 + i * 4, n));
+        const stack = original.stackPointer.value;
+        try {
+          original[dispatchName](image, ...c.position, ...c.cell, scale, c.anchor,
+            c.color, c.degrees, pivot, ...c.flips, c.explicit ? batch : 0, c.inset);
+        } catch (error) {
+          // Kait diagnostik memilih cabang trap asli, yang tidak memulihkan stack.
+          if (!(error instanceof WebAssembly.RuntimeError) || view.getInt32(5192, true) !== 7) throw error;
+          original.stackPointer.value = stack;
+          return 7;
+        }
+        const route = view.getInt32(5192, true);
+        if (route >= 5) return route;
+        if (view.getInt32(5180, true) && (c.explicit || c.fallback)) return route;
+      } else {
+        original[fastQuadName](image, ...c.position, scale, c.anchor, c.color, c.degrees, pivot, c.batch ? batch : 0);
+      }
       if (!view.getInt32(5180, true)) {
         assert.ok(capture.every((n) => n === 0), "WAT 1981 menulis tanpa draw");
         return 0;
@@ -1068,7 +1167,7 @@ if (process.argv[2] === "--original-wat") {
         result.set(capture.subarray(132 + 8 * i, 140 + 8 * i), 16 * i + 8);
       }
       result.set(capture.subarray(164, 180), 64);
-      return view.getInt32(5184, true) ? 2 : 1;
+      return view.getInt32(5184, true) ? 2 : dispatch ? 3 : 1;
     };
     const geometry = [
       {}, { position: [3, -0.25], image: [3, 1], scale: [1, 1] },
@@ -1130,6 +1229,65 @@ if (process.argv[2] === "--original-wat") {
       }
     }
     console.log(`OK: WAT 1981 → 4789/1217, ${stats.exact} identik byte demi byte, ${stats.nan} hanya berbeda representasi NaN, ${stats.skipped} tanpa penulisan.`);
+
+    const routes = [
+      {}, { known: 0 }, { fallback: 2, fallbackSnap: 1 },
+      { explicit: -1, explicitSnap: 1 },
+      { explicit: -1, fallback: 2, explicitSnap: 2, fallbackSnap: 1 },
+      { explicit: -1, fallback: 2, explicitSnap: 1, fallbackSnap: 2 },
+    ];
+    const dispatchGeometry = [
+      {}, { cellSize: [8, 4] }, { cellSize: [32, 4] }, { cellSize: [8, 16] },
+      { flips: [-1, 0] }, { flips: [0, 2] }, { flips: [2, -1], inset: -2147483648 },
+      { image: [16777217, 16], cellSize: [16777216, 16] },
+      { cellSize: [NaN, 16] }, { cellSize: [32, Infinity] },
+      { cellSize: [-0, 16], image: [0, 16] }, { texture: [0, 16], flips: [1, 0] },
+      { cellSize: [8, 4], scale: [-0, 0] }, { cellSize: [8, 4], scale: [0, 1] },
+      { cellSize: [8, 4], scale: [-1, 0.125] }, { position: [-0, -0], flips: [1, 0] },
+    ];
+    const fixtures = dispatchGeometry.flatMap((g) => [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((anchor) =>
+      ({ position: [3, 10.25], gates: [1, 0], grid: [3, 2, 2, 3], degrees: -17.125, ...g, anchor })));
+    for (const common of [{}, { cellSize: [8, 4] }]) {
+      for (const g of [...gatesAndColors, { scale: [0, -0] }, { gates: [2, 1] },
+        { position: [3, -2], anchor: 0 }, { position: [3, -2.01], anchor: 0 },
+        { maxY: 18, anchor: 1 }, { maxY: 19, anchor: 1 }, { degrees: NaN }]) {
+        fixtures.push({ ...common, ...g });
+      }
+    }
+    const counts = Array(8).fill(0);
+    let exact = 0, nan = 0;
+    for (const [i, fixture] of fixtures.entries()) {
+      for (const route of routes) {
+        const c = { ...dispatchDefaults, ...fixture, ...route };
+        const status = runReference(c, true);
+        const size = status === 6 ? 32 : status > 0 && status < 5 ? 80 : 0;
+        for (const dst of [0, 1, 16]) {
+          const label = `WAT 455: kasus=${i}, rute=${JSON.stringify(route)}, dst=${dst}`;
+          fastQuadBytes.fill(0xa5);
+          const expected = fastQuadBytes.slice();
+          assert.equal(runDispatch(dst, c), status, label);
+          counts[status] += 1;
+          if (size) expected.set(result.subarray(0, size), dst);
+          if (fastQuadBytes.every((n, j) => n === expected[j])) {
+            exact += 1;
+            continue;
+          }
+          const expectedView = new DataView(expected.buffer);
+          const actualView = new DataView(fastQuadBytes.buffer, fastQuadBytes.byteOffset, 96);
+          const stride = status === 1 || status === 4 ? 20 : 16;
+          const end = status === 6 ? 32 : size ? 4 * stride : 0;
+          for (let i = 0; i < end; i += 4) {
+            if (i % stride === 16 || !Number.isNaN(expectedView.getFloat32(dst + i, true))) continue;
+            assert.ok(Number.isNaN(actualView.getFloat32(dst + i, true)), `${label}, offset=${i}`);
+            expected.set(fastQuadBytes.subarray(dst + i, dst + i + 4), dst + i);
+          }
+          assert.deepEqual(fastQuadBytes, expected, label);
+          nan += 1;
+        }
+      }
+    }
+    assert.ok(counts.every((n) => n > 0), `WAT 455: cakupan kode hasil ${counts}`);
+    console.log(`OK: WAT 455 dispatch, ${exact} identik byte demi byte, ${nan} hanya berbeda representasi NaN; jumlah per kode 0–7: ${counts.join(", ")}.`);
   }
 
   {
