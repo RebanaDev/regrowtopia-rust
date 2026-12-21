@@ -105,6 +105,8 @@ const expected = [
   "geom_move_towards_angle",
   "geom_lerp_random",
   "geom_item_scale",
+  "geom_scale_high_res",
+  "geom_flag_to_scale",
   "geom_rect_overlaps",
   "geom_rect_translate",
   "geom_rect_translate_scalars",
@@ -857,6 +859,19 @@ assert.equal(wasmExports.geom_item_scale(20, 0), 1);
 assert.ok(Math.abs(wasmExports.geom_item_scale(20, 5) - 0.02499999850988388) < 1e-9);
 assert.equal(wasmExports.geom_item_scale(20, -3), 1);
 assert.equal(wasmExports.geom_item_scale(7, 3), 1);
+
+// WAT 1324: skala resolusi tinggi.
+assert.equal(wasmExports.geom_scale_high_res(1, 480, 480), 1);
+assert.equal(wasmExports.geom_scale_high_res(-3, 480, 480), -3);
+assert.equal(wasmExports.geom_scale_high_res(1, 481, 480), 2.028125047683716);
+assert.equal(wasmExports.geom_scale_high_res(320, 800, 600), 649);
+assert.equal(wasmExports.geom_scale_high_res(0.5, 320, 240), 0.5);
+assert.equal(wasmExports.geom_scale_high_res(1, 480, 481), 2.028125047683716);
+
+// WAT 6069: flag -> skala.
+assert.equal(wasmExports.geom_flag_to_scale(8), 0);
+assert.equal(wasmExports.geom_flag_to_scale(7), 1);
+assert.equal(wasmExports.geom_flag_to_scale(0), 1);
 
 // WAT 362: LCG state di memori linear; cocokkan deret referensi harness.
 {

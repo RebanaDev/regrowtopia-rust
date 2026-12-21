@@ -21,7 +21,7 @@ pub mod uno;
 pub mod abi;
 
 pub use geom::{
-    item_scale, lerp_random, move_towards, move_towards_angle, rect_overlaps, signed_to_unit,
-    vec2_distance, vec2_length,
+    flag_to_scale, item_scale, lerp_random, move_towards, move_towards_angle, rect_overlaps,
+    scale_high_res, signed_to_unit, vec2_distance, vec2_length,
 };
 pub use uno::{COLORS, Card, Color, Kind, Phase, Player, Uno};

@@ -6,10 +6,10 @@
 
 use crate::geom::{
     TILE_CATALOG_ENTRY_SIZE, TILE_RENDER_RECORD_SIZE, TileRenderCatalog, acosf, atan2f, cos_kernel,
-    item_scale, lerp_random, move_towards, move_towards_angle, rect_expand, rect_from_xywh,
-    rect_overlaps, rect_record_size, rect_translate_scalars, signed_to_unit, sin_kernel,
-    tile_render_position_from_record, translate_rect_in_place, vec2_angle_degrees, vec2_distance,
-    vec2_length, vec2_normalize_in_place,
+    flag_to_scale, item_scale, lerp_random, move_towards, move_towards_angle, rect_expand,
+    rect_from_xywh, rect_overlaps, rect_record_size, rect_translate_scalars, scale_high_res,
+    signed_to_unit, sin_kernel, tile_render_position_from_record, translate_rect_in_place,
+    vec2_angle_degrees, vec2_distance, vec2_length, vec2_normalize_in_place,
 };
 use crate::mat4::{self, Mat4};
 use crate::uno::{COLORS, Card, Kind, Phase, Player, Uno};
@@ -80,6 +80,18 @@ pub unsafe extern "C" fn geom_lerp_random(a: f32, b: f32, state_ptr: *mut i64) -
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_item_scale(kind: i32, count: i32) -> f32 {
     item_scale(kind, count)
+}
+
+/// WAT 1324: skala koordinat layar mode resolusi tinggi.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_scale_high_res(value: f32, width: i32, height: i32) -> f32 {
+    scale_high_res(value, width, height)
+}
+
+/// WAT 6069: `0.0` bila `flag == 8`, selain itu `1.0`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_flag_to_scale(flag: i32) -> f32 {
+    flag_to_scale(flag)
 }
 
 #[unsafe(no_mangle)]

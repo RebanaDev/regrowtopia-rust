@@ -901,6 +901,26 @@ pub fn item_scale(kind: i32, count: i32) -> f32 {
     if kind == 20 { step } else { 1.0 }
 }
 
+/// WAT `1324`: skala koordinat layar untuk mode resolusi tinggi.
+///
+/// Identitas bila `height <= 480` dan `width < 481`; selain itu
+/// `trunc_sat(value * 649) / 320`. Kedua dimensi harus disediakan pemanggil
+/// karena WAT membacanya dari state global.
+#[must_use]
+pub fn scale_high_res(value: f32, width: i32, height: i32) -> f32 {
+    if height <= 480 && width < 481 {
+        value
+    } else {
+        (((value * 649.0) as i32) as f32) / 320.0
+    }
+}
+
+/// WAT `6069`: keluaran `0.0` bila `flag == 8`, selain itu `1.0`.
+#[must_use]
+pub fn flag_to_scale(flag: i32) -> f32 {
+    if flag == 8 { 0.0 } else { 1.0 }
+}
+
 /// WAT `393`: geser sudut (derajat, wrap 360) menuju `target` paling jauh
 /// `max_delta`, memilih arah putar terpendek.
 ///
@@ -1461,6 +1481,36 @@ mod tests {
                 "item_scale({kind}, {count})"
             );
         }
+    }
+
+    #[test]
+    fn scale_high_res_matches_wat() {
+        // Referensi dari harness wasm2wat+node pada badan WAT 1324.
+        // (width, height, nilai) -> bit f32.
+        let cases: [(i32, i32, f32, u32); 8] = [
+            (480, 480, 1.0, 1.0_f32.to_bits()),
+            (480, 480, -3.0, (-3.0_f32).to_bits()),
+            (481, 480, 1.0, 2.028_125_f32.to_bits()),
+            (800, 600, 0.5, 1.012_5_f32.to_bits()),
+            (800, 600, 320.0, 649.0_f32.to_bits()),
+            (320, 240, 0.5, 0.5_f32.to_bits()),
+            (1920, 1080, -3.0, (-6.084_375_f32).to_bits()),
+            (480, 481, 1.0, 2.028_125_f32.to_bits()),
+        ];
+        for (width, height, value, want) in cases {
+            assert_eq!(
+                scale_high_res(value, width, height).to_bits(),
+                want,
+                "scale_high_res({value}, {width}, {height})"
+            );
+        }
+    }
+
+    #[test]
+    fn flag_to_scale_matches_wat() {
+        assert_eq!(flag_to_scale(8).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(flag_to_scale(7).to_bits(), 1.0_f32.to_bits());
+        assert_eq!(flag_to_scale(0).to_bits(), 1.0_f32.to_bits());
     }
 
     #[test]
