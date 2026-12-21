@@ -887,6 +887,20 @@ pub fn lerp_random(a: f32, b: f32, state: i64) -> (f32, i64) {
     (a + (b - a) * r, next)
 }
 
+/// WAT `5631`: skala dari jumlah item.
+///
+/// Urutan parameter WAT: argumen pertama `kind`, kedua `count`.
+/// `step = (count > 0) ? (count as u32) as f32 * 0.005 : 1.0`; keluaran
+/// `(kind == 20) ? step : 1.0`. Konversi `i32 -> f32` memakai interpretasi
+/// unsigned seperti `f32.convert_i32_u`, tetapi `select` memilih 1.0 saat
+/// `count <= 0` sehingga nilai negatif tidak pernah dipakai.
+#[must_use]
+pub fn item_scale(kind: i32, count: i32) -> f32 {
+    let raw = (count as u32) as f32 * f32::from_bits(0x3ba3_d70a);
+    let step = if count > 0 { raw } else { 1.0 };
+    if kind == 20 { step } else { 1.0 }
+}
+
 /// WAT `393`: geser sudut (derajat, wrap 360) menuju `target` paling jauh
 /// `max_delta`, memilih arah putar terpendek.
 ///
@@ -1423,6 +1437,29 @@ mod tests {
             let (got, next) = lerp_random(-10.0, 10.0, state);
             assert_eq!(got.to_bits(), want, "seed 12345 bit {want}");
             state = next;
+        }
+    }
+
+    #[test]
+    fn item_scale_matches_wat() {
+        // Referensi dari harness wasm2wat+node pada badan WAT 5631.
+        // Urutan: (kind, count, hasil).
+        let cases: [(i32, i32, f32); 8] = [
+            (0, 0, 1.0),
+            (0, 5, 1.0),
+            (20, 5, 0.024_999_999),
+            (20, 0, 1.0),
+            (1, 100, 1.0),
+            (0, -3, 1.0),
+            (20, -3, 1.0),
+            (7, 3, 1.0),
+        ];
+        for (kind, count, expected) in cases {
+            assert_eq!(
+                item_scale(kind, count).to_bits(),
+                expected.to_bits(),
+                "item_scale({kind}, {count})"
+            );
         }
     }
 

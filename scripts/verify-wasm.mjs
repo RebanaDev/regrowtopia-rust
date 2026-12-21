@@ -104,6 +104,7 @@ const expected = [
   "geom_move_towards",
   "geom_move_towards_angle",
   "geom_lerp_random",
+  "geom_item_scale",
   "geom_rect_overlaps",
   "geom_rect_translate",
   "geom_rect_translate_scalars",
@@ -847,6 +848,15 @@ assert.equal(wasmExports.geom_move_towards_angle(200, 0, 30), 230);
 assert.equal(wasmExports.geom_move_towards_angle(300, 10, 10), 310);
 assert.equal(wasmExports.geom_move_towards_angle(10, 300, 10), 0);
 assert.equal(wasmExports.geom_move_towards_angle(359, 1, 5), 4);
+
+// WAT 5631: skala item. Argumen: (kind, count).
+assert.equal(wasmExports.geom_item_scale(0, 0), 1);
+assert.equal(wasmExports.geom_item_scale(0, 5), 1);
+assert.equal(wasmExports.geom_item_scale(0, 20), 1);
+assert.equal(wasmExports.geom_item_scale(20, 0), 1);
+assert.ok(Math.abs(wasmExports.geom_item_scale(20, 5) - 0.02499999850988388) < 1e-9);
+assert.equal(wasmExports.geom_item_scale(20, -3), 1);
+assert.equal(wasmExports.geom_item_scale(7, 3), 1);
 
 // WAT 362: LCG state di memori linear; cocokkan deret referensi harness.
 {
