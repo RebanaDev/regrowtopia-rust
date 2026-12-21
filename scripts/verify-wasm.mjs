@@ -20,6 +20,7 @@ const colorFunctions = [
   [1031, "color_pack_rgba_scaled"],
   [3034, "color_scale_packed_alpha"],
   [454, "color_pack_palette_color"],
+  [895, "color_lerp_packed_color"],
 ];
 
 const layoutAnchor = "geom_layout_anchor_offset";
@@ -939,6 +940,13 @@ assert.equal(wasmExports.color_pack_rgba_scaled(0, 0, 0, 1, 0.5) >>> 0, 0x800000
 assert.equal(wasmExports.color_scale_packed_alpha(0xff123456, 0.5), 0x7f123456);
 assert.equal(wasmExports.color_scale_packed_alpha(0xff123456, NaN), 0x123456);
 assert.equal(wasmExports.color_pack_palette_color(0, 0, 0, 1, 0.5, 0.5), 0x40000000);
+// WAT 895: interpolasi per kanal warna packed.
+assert.equal(wasmExports.color_lerp_packed_color(0x00000000, 0xffffffff, 0.5) >>> 0, 0x7f7f7f7f);
+assert.equal(wasmExports.color_lerp_packed_color(0xff0000ff, 0x00ff0000, 0.25) >>> 0, 0xbf3f00bf);
+assert.equal(wasmExports.color_lerp_packed_color(0x11223344, 0x55667788, 1) >>> 0, 0x55667788);
+assert.equal(wasmExports.color_lerp_packed_color(0x11223344, 0x55667788, 0) >>> 0, 0x11223344);
+assert.equal(wasmExports.color_lerp_packed_color(0x00000000, 0xffffffff, 2) >>> 0, 0xfffffffe);
+assert.equal(wasmExports.color_lerp_packed_color(0x00000000, 0xffffffff, -1) >>> 0, 0x00000001);
 
 for (const [, name, , divisor] of quantizationFunctions) {
   const run = wasmExports[name];

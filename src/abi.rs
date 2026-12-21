@@ -1479,6 +1479,12 @@ pub extern "C" fn color_pack_palette_color(
     crate::color::pack_palette_color([r, g, b, a], opacity, alpha_scale)
 }
 
+/// WAT 895: interpolasi per kanal warna packed `0xAABBGGRR`.
+#[unsafe(no_mangle)]
+pub extern "C" fn color_lerp_packed_color(from: u32, to: u32, t: f32) -> u32 {
+    crate::color::lerp_packed_color(from, to, t)
+}
+
 /// Skrip Lua yang ditanam di dalam modul WASM.
 ///
 /// Berkasnya disalin dari `reconstructed/lua/` dan disimpan di `lua/` supaya

@@ -62,9 +62,44 @@ pub fn pack_palette_color(rgba: [f32; 4], opacity: f32, alpha_scale: f32) -> u32
     pack_rgba_scaled(rgba, opacity * alpha_scale)
 }
 
+/// WAT 895: interpolasi per kanal `from -> to` pada warna packed `0xAABBGGRR`.
+///
+/// Kanal dihitung `trunc_sat(base + (target - base) * t)`; `from` adalah
+/// basis (channel di-`convert_i32_u`), `to` target. Nilai kanal yang dihasilkan
+/// tidak di-mask, sama seperti WAT (penambahan lewat `i32.add`).
+pub fn lerp_packed_color(from: u32, to: u32, t: f32) -> u32 {
+    let channel = |shift: u32, mask: u32| -> i32 {
+        let base = (from >> shift) & mask;
+        let target = (to >> shift) & mask;
+        let mixed = (target as i32 - base as i32) as f32 * t + base as f32;
+        (mixed as i32) << shift
+    };
+    (channel(0, 255) + channel(24, 255) + channel(16, 255) + channel(8, 255)) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lerp_packed_color_matches_wat() {
+        // Referensi dari harness wat2wasm+node pada badan WAT 895.
+        let cases: [(u32, u32, f32, u32); 6] = [
+            (0x0000_0000, 0xffff_ffff, 0.5, 0x7f7f_7f7f),
+            (0xff00_00ff, 0x00ff_0000, 0.25, 0xbf3f_00bf),
+            (0x1122_3344, 0x5566_7788, 1.0, 0x5566_7788),
+            (0x1122_3344, 0x5566_7788, 0.0, 0x1122_3344),
+            (0x0000_0000, 0xffff_ffff, 2.0, 0xffff_fffe),
+            (0x0000_0000, 0xffff_ffff, -1.0, 0x0000_0001),
+        ];
+        for (from, to, t, want) in cases {
+            assert_eq!(
+                lerp_packed_color(from, to, t),
+                want,
+                "lerp({from:#010x}, {to:#010x}, {t})"
+            );
+        }
+    }
 
     #[test]
     fn hsv_sectors_and_grayscale() {
