@@ -684,10 +684,18 @@ impl LuaSandbox {
         let sleep_p9 = sleep_until.clone();
         proton_table.set(
             "AddComponent",
-            lua.create_function(move |_ctx, (_target, _def_name, _props): (String, String, Option<rlua::Table>)| {
+            lua.create_function(move |ctx, (_target, _def_name, _props): (String, String, Option<rlua::Table>)| {
                 let _h = host_p9.borrow();
                 let _sleep = sleep_p9.clone();
-                Ok(0u32)
+                let globals = ctx.globals();
+                let instances: rlua::Table = globals.get("__component_instances")?;
+                let id: u32 = instances.raw_len() as u32 + 1;
+                let props = match _props {
+                    Some(t) => t,
+                    None => ctx.create_table()?,
+                };
+                instances.set(id, props)?;
+                Ok(id)
             })?,
         )?;
         let host_p10 = Rc::clone(&host);
@@ -717,24 +725,45 @@ impl LuaSandbox {
         let host_p12 = Rc::clone(&host);
         proton_table.set(
             "RemoveComponent",
-            lua.create_function(move |_, (_id, _name): (Value, Value)| {
+            lua.create_function(move |ctx, (_id, _name): (Value, Value)| {
                 let _h = host_p12.borrow();
+                let globals = ctx.globals();
+                let instances: rlua::Table = globals.get("__component_instances")?;
+                match _id {
+                    Value::Integer(n) => { let _ = instances.raw_set(n as u32, Value::Nil); }
+                    Value::String(s) => { let _ = instances.raw_set(s.to_string_lossy().to_string(), Value::Nil); }
+                    _ => {}
+                }
                 Ok(())
             })?,
         )?;
         let host_p13 = Rc::clone(&host);
         proton_table.set(
             "Set",
-            lua.create_function(move |_, (_id, _props): (Value, rlua::Table)| {
+            lua.create_function(move |ctx, (_id, props): (Value, rlua::Table)| {
                 let _h = host_p13.borrow();
+                let globals = ctx.globals();
+                let instances: rlua::Table = globals.get("__component_instances")?;
+                match _id {
+                    Value::Integer(n) => { instances.set(n as u32, props)?; }
+                    Value::String(s) => { instances.set(s.to_string_lossy().to_string(), props)?; }
+                    _ => {}
+                }
                 Ok(true)
             })?,
         )?;
         let host_p14 = Rc::clone(&host);
         proton_table.set(
             "Animate",
-            lua.create_function(move |_, (_id, _props): (Value, rlua::Table)| {
+            lua.create_function(move |ctx, (_id, props): (Value, rlua::Table)| {
                 let _h = host_p14.borrow();
+                let globals = ctx.globals();
+                let instances: rlua::Table = globals.get("__proton_elements")?;
+                match _id {
+                    Value::Integer(n) => { instances.set(n as u32, props)?; }
+                    Value::String(s) => { instances.set(s.to_string_lossy().to_string(), props)?; }
+                    _ => {}
+                }
                 Ok(0u32)
             })?,
         )?;
@@ -744,6 +773,7 @@ impl LuaSandbox {
             "StopAnimation",
             lua.create_function(move |_, _id: Value| {
                 let _h = host_p15.borrow();
+                let _ = _id;
                 Ok(())
             })?,
         )?;
