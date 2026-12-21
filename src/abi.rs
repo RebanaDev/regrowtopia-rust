@@ -331,6 +331,112 @@ fn write_sprite_quad(
     1
 }
 
+const FAST_ATLAS_CAPACITY: usize = 96;
+static mut FAST_ATLAS_BUFFER: [u8; FAST_ATLAS_CAPACITY] = [0; FAST_ATLAS_CAPACITY];
+
+/// Area kerja 96 byte untuk keluaran jalur gambar penuh WAT 1981.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_sprite_atlas_fast_buffer() -> usize {
+    (&raw mut FAST_ATLAS_BUFFER).addr()
+}
+
+/// Tulis 80 byte. Jika `batch != 0`, layout-nya empat simpul `[x,y,u,v,warna u32]`.
+/// Jika `batch == 0`, layout-nya empat simpul `[x,y,u,v]`, diikuti empat u32
+/// RGBA 16.16 (nol jika warna diwarisi). Sudut nonnol menghasilkan posisi
+/// relatif pivot pada jalur langsung, tanpa menerapkan matriks GPU.
+/// Hasil: 0 tanpa penulisan, 1 ditulis, atau 2 ditulis dengan RGBA langsung.
+/// Seperti ABI quad lain, alamat di luar area kerja memicu trap.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_sprite_atlas_fast_quad(
+    out: usize,
+    x: f32,
+    y: f32,
+    scale_x: f32,
+    scale_y: f32,
+    image_width: i32,
+    image_height: i32,
+    texture_width: i32,
+    texture_height: i32,
+    anchor: i32,
+    pivot_x: f32,
+    pivot_y: f32,
+    degrees: f32,
+    color: u32,
+    batch: u32,
+    texture_id: i32,
+    texture_name_len: i32,
+    max_y: f32,
+    blend_mode: i32,
+    texture_flags: u32,
+    snap_gate: u32,
+    batch_snap_gate: u32,
+    pixels_x: i32,
+    pixels_y: i32,
+    units_x: i32,
+    units_y: i32,
+) -> u32 {
+    use crate::sprite::{FastAtlasColor, FastAtlasContext, FastAtlasSprite, FastAtlasTarget};
+
+    let out = rect_buffer_ptr(&raw mut FAST_ATLAS_BUFFER, out, 80).cast::<[u32; 20]>();
+    let sprite = FastAtlasSprite {
+        position: [x, y],
+        scale: [scale_x, scale_y],
+        image_size: [image_width, image_height],
+        texture_size: [texture_width, texture_height],
+        anchor,
+        pivot: [pivot_x, pivot_y],
+        degrees,
+        color,
+    };
+    let context = FastAtlasContext {
+        texture_id,
+        texture_name_len,
+        max_y,
+        blend_mode,
+        texture_flags: texture_flags as u8,
+        snap_gate: snap_gate as u8,
+        grid: [[pixels_x, pixels_y], [units_x, units_y]],
+    };
+    let target = if batch == 0 {
+        FastAtlasTarget::Immediate
+    } else {
+        FastAtlasTarget::Batch {
+            snap_gate: batch_snap_gate as u8,
+        }
+    };
+    let Some(quad) = sprite.quad(context, target) else {
+        return 0;
+    };
+    let mut words = [0; 20];
+    let status = match quad.color {
+        FastAtlasColor::Batch(rgba) => {
+            for (vertex, words) in quad.vertices.into_iter().zip(words.as_chunks_mut::<5>().0) {
+                words[..4].copy_from_slice(&vertex.map(f32::to_bits));
+                words[4] = rgba;
+            }
+            1
+        }
+        FastAtlasColor::Immediate(fixed) => {
+            for (vertex, words) in quad
+                .vertices
+                .into_iter()
+                .zip(words[..16].as_chunks_mut::<4>().0)
+            {
+                words.copy_from_slice(&vertex.map(f32::to_bits));
+            }
+            if let Some(fixed) = fixed {
+                words[16..].copy_from_slice(&fixed);
+                2
+            } else {
+                1
+            }
+        }
+    };
+    // SAFETY: Rentang 80 byte sudah diperiksa; alamat tidak harus sejajar.
+    unsafe { out.write_unaligned(words) };
+    status
+}
+
 const RECT_RECORD_CAPACITY: usize = 80;
 static mut RECT_RECORD_BUFFER: [u8; RECT_RECORD_CAPACITY] = [0; RECT_RECORD_CAPACITY];
 
