@@ -111,6 +111,11 @@ const expected = [
   "geom_flag_to_scale",
   "geom_rect_corner_delta",
   "geom_is_special_tile_id",
+  "geom_lcg_rand_range",
+  "geom_is_even",
+  "geom_is_power_of_two_or_zero",
+  "geom_scale_index_16",
+  "geom_grid_row_offset",
   "geom_rect_overlaps",
   "geom_rect_translate",
   "geom_rect_translate_scalars",
@@ -884,6 +889,25 @@ for (const id of [2216, 6298, 6966, 7100, 8898, 8900, 8902, 8904, 10066, 10236, 
 for (const id of [8899, 8901, 8906, 8908, 0, -5, 10065, 12889]) {
   assert.equal(wasmExports.geom_is_special_tile_id(id), 0, `bukan anggota ${id}`);
 }
+
+// WAT 4792/5443/5437/5584/5971: pembantu integer kecil.
+assert.equal(wasmExports.geom_lcg_rand_range(0, 1000), 38);
+assert.equal(wasmExports.geom_lcg_rand_range(1, 1000), 41);
+assert.equal(wasmExports.geom_lcg_rand_range(12345, 1000), 584);
+assert.equal(wasmExports.geom_lcg_rand_range(-7, 1000), 15);
+assert.equal(wasmExports.geom_lcg_rand_range(0, 7), 3);
+assert.equal(wasmExports.geom_lcg_rand_range(1, 7), 6);
+assert.equal(wasmExports.geom_is_even(0), 1);
+assert.equal(wasmExports.geom_is_even(1), 0);
+assert.equal(wasmExports.geom_is_even(-1), 0);
+assert.equal(wasmExports.geom_is_power_of_two_or_zero(0), 1);
+assert.equal(wasmExports.geom_is_power_of_two_or_zero(8), 1);
+assert.equal(wasmExports.geom_is_power_of_two_or_zero(12), 0);
+assert.equal(wasmExports.geom_scale_index_16(0), 334048);
+assert.equal(wasmExports.geom_scale_index_16(5), 334128);
+assert.equal(wasmExports.geom_grid_row_offset(0, 0), 580);
+assert.equal(wasmExports.geom_grid_row_offset(1, 2), 1181);
+assert.equal(wasmExports.geom_grid_row_offset(3, 5), 2083);
 
 // WAT 6162: selisih field record 24 byte ditulis ke area kerja.
 {

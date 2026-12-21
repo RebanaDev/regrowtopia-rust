@@ -6,11 +6,12 @@
 
 use crate::geom::{
     TILE_CATALOG_ENTRY_SIZE, TILE_RENDER_RECORD_SIZE, TileRenderCatalog, acosf, atan2f, cos_kernel,
-    flag_to_scale, is_special_tile_id, item_scale, lerp_random, move_towards, move_towards_angle,
-    rect_corner_delta, rect_expand, rect_from_xywh, rect_overlaps, rect_record_size,
-    rect_translate_scalars, scale_high_res, signed_to_unit, sin_kernel,
-    tile_render_position_from_record, translate_rect_in_place, vec2_angle_degrees, vec2_distance,
-    vec2_length, vec2_normalize_in_place,
+    flag_to_scale, grid_row_offset, is_even, is_power_of_two_or_zero, is_special_tile_id,
+    item_scale, lcg_rand_range, lerp_random, move_towards, move_towards_angle, rect_corner_delta,
+    rect_expand, rect_from_xywh, rect_overlaps, rect_record_size, rect_translate_scalars,
+    scale_high_res, scale_index_16, signed_to_unit, sin_kernel, tile_render_position_from_record,
+    translate_rect_in_place, vec2_angle_degrees, vec2_distance, vec2_length,
+    vec2_normalize_in_place,
 };
 use crate::mat4::{self, Mat4};
 use crate::uno::{COLORS, Card, Kind, Phase, Player, Uno};
@@ -99,6 +100,36 @@ pub extern "C" fn geom_flag_to_scale(flag: i32) -> f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_is_special_tile_id(id: i32) -> u32 {
     u32::from(is_special_tile_id(id))
+}
+
+/// WAT 4792: langkah LCG MSVC lalu sisa bagi `modulus`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_lcg_rand_range(state: i32, modulus: i32) -> i32 {
+    lcg_rand_range(state, modulus)
+}
+
+/// WAT 5443: `1` bila genap.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_is_even(value: i32) -> u32 {
+    u32::from(is_even(value))
+}
+
+/// WAT 5437: `1` bila nol atau pangkat dua.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_is_power_of_two_or_zero(value: i32) -> u32 {
+    u32::from(is_power_of_two_or_zero(value))
+}
+
+/// WAT 5584: indeks tabel 16 byte dengan basis 334048.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_scale_index_16(value: i32) -> i32 {
+    scale_index_16(value)
+}
+
+/// WAT 5971: offset baris grid `x + y * 300 + 580`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_grid_row_offset(x: i32, y: i32) -> i32 {
+    grid_row_offset(x, y)
 }
 
 /// WAT 6162: `out[0] = rec[16] - rec[8]`, `out[1] = rec[20] - rec[12]`.

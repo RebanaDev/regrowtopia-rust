@@ -921,6 +921,39 @@ pub fn flag_to_scale(flag: i32) -> f32 {
     if flag == 8 { 0.0 } else { 1.0 }
 }
 
+/// WAT `4792`: langkah LCG MSVC lalu sisa bagi `mod`.
+///
+/// `((state * 214013 + 2531011) >>u 16 & 32767) rem_s mod`.
+#[must_use]
+pub fn lcg_rand_range(state: i32, modulus: i32) -> i32 {
+    let next = state.wrapping_mul(214_013).wrapping_add(2_531_011);
+    (((next as u32) >> 16) as i32 & 32767) % modulus
+}
+
+/// WAT `5443`: `1` bila `value` genap (bit 0 nol), selain itu `0`.
+#[must_use]
+pub fn is_even(value: i32) -> bool {
+    value & 1 == 0
+}
+
+/// WAT `5437`: `1` bila `value` nol atau pangkat dua, selain itu `0`.
+#[must_use]
+pub fn is_power_of_two_or_zero(value: i32) -> bool {
+    (value & value.wrapping_sub(1)) == 0
+}
+
+/// WAT `5584`: indeks tabel berskala 16 byte dengan basis `334048`.
+#[must_use]
+pub fn scale_index_16(value: i32) -> i32 {
+    value.wrapping_shl(4).wrapping_add(334_048)
+}
+
+/// WAT `5971`: offset baris grid `x + y * 300 + 580`.
+#[must_use]
+pub fn grid_row_offset(x: i32, y: i32) -> i32 {
+    x.wrapping_add(y.wrapping_mul(300)).wrapping_add(580)
+}
+
 /// WAT `6162`: selisih dua pasangan field record 24 byte.
 ///
 /// `out[0] = rec[20] - rec[12]` (offset 4), `out[1] = rec[16] - rec[8]`
@@ -1568,6 +1601,36 @@ mod tests {
             let got = rect_corner_delta(&mut out, &rec);
             assert_eq!(got[0].to_bits(), expected[0].to_bits(), "out0 {input:?}");
             assert_eq!(got[1].to_bits(), expected[1].to_bits(), "out1 {input:?}");
+        }
+    }
+
+    #[test]
+    fn small_int_helpers_match_wat() {
+        // Referensi dari harness wat2wasm+node: WAT 4792, 5443, 5437, 5584, 5971.
+        for (state, want) in [(0, 38), (1, 41), (12345, 584), (-7, 15)] {
+            assert_eq!(lcg_rand_range(state, 1000), want, "4792({state})");
+        }
+        assert_eq!(lcg_rand_range(0, 7), 3);
+        assert_eq!(lcg_rand_range(1, 7), 6);
+        for (value, want) in [(0, true), (1, false), (2, true), (3, false), (-1, false)] {
+            assert_eq!(is_even(value), want, "5443({value})");
+        }
+        for (value, want) in [
+            (0, true),
+            (1, true),
+            (2, true),
+            (3, false),
+            (4, true),
+            (8, true),
+            (12, false),
+        ] {
+            assert_eq!(is_power_of_two_or_zero(value), want, "5437({value})");
+        }
+        for (value, want) in [(0, 334_048), (1, 334_064), (5, 334_128)] {
+            assert_eq!(scale_index_16(value), want, "5584({value})");
+        }
+        for (x, y, want) in [(0, 0, 580), (1, 2, 1181), (3, 5, 2083)] {
+            assert_eq!(grid_row_offset(x, y), want, "5971({x},{y})");
         }
     }
 
