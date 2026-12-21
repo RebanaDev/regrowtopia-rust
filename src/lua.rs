@@ -219,6 +219,8 @@ impl LuaSandbox {
         globals.set("__component_defs", lua.create_table()?)?;
         globals.set("__component_instances", lua.create_table()?)?;
         globals.set("__hooks", lua.create_table()?)?;
+        globals.set("__ui_elements", lua.create_table()?)?;
+        globals.set("__proton_elements", lua.create_table()?)?;
 
         // ===== Host API =====
         let host_table = lua.create_table()?;
@@ -521,62 +523,83 @@ impl LuaSandbox {
         let host_u1 = Rc::clone(&host);
         ui_table.set(
             "Window",
-            lua.create_function(move |_, (id, _props): (String, rlua::Table)| {
-                let _h = host_u1.borrow();
-                let _id = id;
+            lua.create_function(move |ctx, (id, props): (String, rlua::Table)| {
+                let h = host_u1.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__ui_elements")?;
+                elements.set(id.clone(), props)?;
                 Ok(())
             })?,
         )?;
         let host_u2 = Rc::clone(&host);
         ui_table.set(
             "Text",
-            lua.create_function(move |_, (id, _props): (String, rlua::Table)| {
-                let _h = host_u2.borrow();
-                let _id = id;
+            lua.create_function(move |ctx, (id, props): (String, rlua::Table)| {
+                let h = host_u2.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__ui_elements")?;
+                elements.set(id.clone(), props)?;
                 Ok(())
             })?,
         )?;
         let host_u3 = Rc::clone(&host);
         ui_table.set(
             "Checkbox",
-            lua.create_function(move |_, (id, _props): (String, rlua::Table)| {
-                let _h = host_u3.borrow();
-                let _id = id;
+            lua.create_function(move |ctx, (id, props): (String, rlua::Table)| {
+                let h = host_u3.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__ui_elements")?;
+                elements.set(id.clone(), props)?;
                 Ok(())
             })?,
         )?;
         let host_u4 = Rc::clone(&host);
         ui_table.set(
             "Slider",
-            lua.create_function(move |_, (id, _props): (String, rlua::Table)| {
-                let _h = host_u4.borrow();
-                let _id = id;
+            lua.create_function(move |ctx, (id, props): (String, rlua::Table)| {
+                let h = host_u4.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__ui_elements")?;
+                elements.set(id.clone(), props)?;
                 Ok(())
             })?,
         )?;
         let host_u5 = Rc::clone(&host);
         ui_table.set(
             "Button",
-            lua.create_function(move |_, (id, _props): (String, rlua::Table)| {
-                let _h = host_u5.borrow();
-                let _id = id;
+            lua.create_function(move |ctx, (id, props): (String, rlua::Table)| {
+                let h = host_u5.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__ui_elements")?;
+                elements.set(id.clone(), props)?;
                 Ok(())
             })?,
         )?;
         let host_u6 = Rc::clone(&host);
         ui_table.set(
             "Get",
-            lua.create_function(move |_, _id: String| {
-                let _h = host_u6.borrow();
-                Ok(Value::Nil)
+            lua.create_function(move |ctx, id: String| {
+                let h = host_u6.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__ui_elements")?;
+                elements.get::<_, Value>(id)
             })?,
         )?;
         let host_u7 = Rc::clone(&host);
         ui_table.set(
             "Set",
-            lua.create_function(move |_, (_id, _props): (Value, rlua::Table)| {
-                let _h = host_u7.borrow();
-                let _id = _id;
+            lua.create_function(move |ctx, (_id, props): (String, rlua::Table)| {
+                let h = host_u7.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__ui_elements")?;
+                elements.set(_id, props)?;
                 Ok(())
             })?,
         )?;
@@ -587,40 +610,60 @@ impl LuaSandbox {
         let host_p1 = Rc::clone(&host);
         proton_table.set(
             "Panel",
-            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
-                let _h = host_p1.borrow();
+            lua.create_function(move |ctx, (_id, props): (String, rlua::Table)| {
+                let h = host_p1.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__proton_elements")?;
+                elements.set(_id.clone(), props)?;
                 Ok(0u32)
             })?,
         )?;
         let host_p2 = Rc::clone(&host);
         proton_table.set(
             "Text",
-            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
-                let _h = host_p2.borrow();
+            lua.create_function(move |ctx, (_id, props): (String, rlua::Table)| {
+                let h = host_p2.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__proton_elements")?;
+                elements.set(_id.clone(), props)?;
                 Ok(0u32)
             })?,
         )?;
         let host_p3 = Rc::clone(&host);
         proton_table.set(
             "Button",
-            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
-                let _h = host_p3.borrow();
+            lua.create_function(move |ctx, (_id, props): (String, rlua::Table)| {
+                let h = host_p3.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__proton_elements")?;
+                elements.set(_id.clone(), props)?;
                 Ok(0u32)
             })?,
         )?;
         let host_p4 = Rc::clone(&host);
         proton_table.set(
             "Item",
-            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
-                let _h = host_p4.borrow();
+            lua.create_function(move |ctx, (_id, props): (String, rlua::Table)| {
+                let h = host_p4.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__proton_elements")?;
+                elements.set(_id.clone(), props)?;
                 Ok(0u32)
             })?,
         )?;
         let host_p5 = Rc::clone(&host);
         proton_table.set(
             "Progress",
-            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
-                let _h = host_p5.borrow();
+            lua.create_function(move |ctx, (_id, props): (String, rlua::Table)| {
+                let h = host_p5.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__proton_elements")?;
+                elements.set(_id.clone(), props)?;
                 Ok(0u32)
             })?,
         )?;
@@ -721,9 +764,17 @@ impl LuaSandbox {
         let host_p17 = Rc::clone(&host);
         proton_table.set(
             "Get",
-            lua.create_function(move |_, _id: Value| {
-                let _h = host_p17.borrow();
-                Ok(Value::Nil)
+            lua.create_function(move |ctx, id: Value| {
+                let h = host_p17.borrow();
+                let _ = h;
+                let id_str = match id {
+                    Value::String(s) => s.to_string_lossy().to_string(),
+                    Value::Integer(n) => n.to_string(),
+                    _ => return Ok(Value::Nil),
+                };
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__proton_elements")?;
+                elements.get::<_, Value>(id_str)
             })?,
         )?;
         let host_p18 = Rc::clone(&host);
