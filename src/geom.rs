@@ -1633,6 +1633,32 @@ pub fn cmp_f128(a_lo: i64, a_hi: i64, b_lo: i64, b_hi: i64) -> i32 {
     res
 }
 
+/// WAT `1340`: koreksi kosinus `f64` — `cos(x)` + sisa, bentuk `(A + B) - x*y`.
+///
+/// Dieksekusi dengan urutan operasi persis seperti badan WAT.
+#[must_use]
+pub fn cos_correction_f64(x: f64, y: f64) -> f64 {
+    let a0 = x;
+    let a1 = y;
+    ((f64::from_bits(0x3ff0000000000000) - ((a0 * a0) * f64::from_bits(0x3fe0000000000000)))
+        + (((f64::from_bits(0x3ff0000000000000)
+            - (f64::from_bits(0x3ff0000000000000)
+                - ((a0 * a0) * f64::from_bits(0x3fe0000000000000))))
+            - ((a0 * a0) * f64::from_bits(0x3fe0000000000000)))
+            + (((a0 * a0)
+                * (((a0 * a0)
+                    * (((a0 * a0)
+                        * (((a0 * a0) * f64::from_bits(0x3efa01a019cb1590))
+                            + f64::from_bits(0xbf56c16c16c15177)))
+                        + f64::from_bits(0x3fa555555555554c)))
+                    + ((((a0 * a0) * (a0 * a0)) * ((a0 * a0) * (a0 * a0)))
+                        * (((a0 * a0)
+                            * (((a0 * a0) * f64::from_bits(0xbda8fae9be8838d4))
+                                + f64::from_bits(0x3e21ee9ebdb4b1c4)))
+                            + f64::from_bits(0xbe927e4f809c52ad)))))
+                - (a0 * a1))))
+}
+
 /// WAT `1364`: aproksimasi `sin(x)` lewat rasio polinomial `x * P(x²) / Q(x²)`.
 ///
 /// Semua konstanta persis pola bit `f64` dari WAT.
@@ -2859,6 +2885,24 @@ mod tests {
         ];
         for (al, ah, bl, bh, want) in cases {
             assert_eq!(cmp_f128(al, ah, bl, bh), want, "1088({al},{ah},{bl},{bh})");
+        }
+    }
+
+    #[test]
+    fn cos_correction_f64_matches_wat_1340() {
+        use crate::geom::cos_correction_f64;
+        // Acuan dari eksekusi WAT asli lewat harness (to_bits).
+        let cases: [(f64, f64, u64); 7] = [
+            (0.0, 0.0, 0x3ff0_0000_0000_0000),
+            (0.5, 0.0, 0x3fec_1528_065b_7d50),
+            (0.5, 1.0, 0x3fd8_2a50_0cb6_fa9f),
+            (1.0, 0.0, 0x3fe1_4a28_0fb5_067b),
+            (-1.0, 0.5, 0x3ff0_a514_07da_833e),
+            (3.141_592_653_589_793, 0.0, 0xbff0_0003_6731_d21e),
+            (10.0, 2.0, 0xc076_d2ff_703b_8fd0),
+        ];
+        for (x, y, bits) in cases {
+            assert_eq!(cos_correction_f64(x, y).to_bits(), bits, "1340({x},{y})");
         }
     }
 
