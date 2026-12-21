@@ -1,4 +1,6 @@
-//! Dispatch dan geometri sprite atlas untuk WAT 455, 1217, dan 1981.
+//! Dispatch, geometri atlas, dan antrean batch sprite untuk WAT 455, 1217, dan 1981.
+
+use std::{collections::BTreeMap, num::NonZeroU32};
 
 /// Masukan geometri; ukuran sel sprite (f32) berbeda dari ukuran gambar (i32)
 /// yang dipakai untuk menormalkan koordinat pada tekstur penyimpanan.
@@ -148,6 +150,16 @@ pub struct SpriteDispatchTarget {
     pub immediate_is_4789: bool,
 }
 
+impl SpriteDispatchTarget {
+    fn batch(self) -> (u32, u8) {
+        if self.explicit_batch.0 != 0 {
+            self.explicit_batch
+        } else {
+            self.default_batch
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum SpriteDispatch {
     Skipped,
@@ -180,11 +192,7 @@ impl SpriteDraw {
         if atlas.scale == [0.0; 2] {
             return SpriteDispatch::Skipped;
         }
-        let (batch, batch_snap_gate) = if target.explicit_batch.0 != 0 {
-            target.explicit_batch
-        } else {
-            target.default_batch
-        };
+        let (batch, batch_snap_gate) = target.batch();
         if atlas.cell_size == atlas.image_size.map(|n| n as f32) && !atlas.flip[0] && !atlas.flip[1]
         {
             let fast_target = if batch != 0 {
@@ -242,6 +250,223 @@ impl SpriteDraw {
             ),
             color: batch_color(self.color, context.blend_mode),
         }
+    }
+}
+
+/// Identitas objek tekstur WAT, bukan ID tekstur GPU (`FastAtlasContext::texture_id`).
+pub type SpriteTexture = NonZeroU32;
+
+/// Simpul 20 byte WAT 1217: XY, UV, lalu warna `0xAABBGGRR`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpriteBatchVertex {
+    pub xyuv: [f32; 4],
+    pub color: u32,
+}
+
+/// State objek saat flush, bukan snapshot saat submit. WAT 470 membaca ulang
+/// penanda tekstur hilang (+20 dan nama) serta seluruh byte +40.
+#[derive(Clone, Copy, Debug)]
+pub struct SpriteBatchTextureState {
+    pub texture_id: i32,
+    pub texture_name_len: i32,
+    pub flags: u8,
+}
+
+impl SpriteBatchTextureState {
+    fn compatible(self, next: Self) -> bool {
+        !(missing_texture(self.texture_id, self.texture_name_len)
+            || missing_texture(next.texture_id, next.texture_name_len))
+            && self.flags == next.flags
+    }
+}
+
+/// Parameter untuk batas WAT 2786/2779. Mode tersimpan pada entri, bukan
+/// mode hidup objek tekstur: WAT 470 memasangnya sementara lalu memulihkannya.
+/// Warna berasal dari simpul pertama setelah pengemasan/premultiplikasi WAT
+/// 1217, dalam urutan `0xBBGGRRAA`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpriteBatchMaterial {
+    pub texture: SpriteTexture,
+    pub blend_mode: i32,
+    pub color: u32,
+}
+
+/// Urutan penyerahan CPU WAT 470 mode 0. Event bind/apply/reset adalah
+/// permintaan ke backend, bukan padanan satu-ke-satu panggilan GL.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpriteBatchEvent<'a> {
+    Begin {
+        vertices: &'a [SpriteBatchVertex],
+    },
+    Bind(SpriteTexture),
+    Apply(SpriteBatchMaterial),
+    /// Indeks lokal untuk draw ini; `first_vertex` adalah basis dalam `Begin`.
+    DrawIndexed {
+        first_vertex: usize,
+        index_count: usize,
+    },
+    DrawTriangles(&'a [SpriteBatchVertex]),
+    Reset(SpriteBatchMaterial),
+    End,
+}
+
+#[derive(Debug)]
+struct SpriteBatchRun {
+    texture: SpriteTexture,
+    blend_mode: i32,
+    vertex_count: usize,
+}
+
+#[derive(Debug, Default)]
+struct SpriteBatch {
+    runs: Vec<SpriteBatchRun>,
+    vertices: Vec<SpriteBatchVertex>,
+    triangles: Vec<SpriteBatchVertex>,
+    last_texture: Option<SpriteTexture>,
+}
+
+const MAX_DRAW_QUADS: usize = 16_384;
+
+/// Antrean per handle batch WAT. Buffer CPU dipakai ulang setelah flush;
+/// layout deque WAT 1062 dan registry/sinkronisasi WAT 1246 tidak disalin.
+#[derive(Debug, Default)]
+pub struct SpriteBatches {
+    batches: BTreeMap<u32, SpriteBatch>,
+}
+
+impl SpriteBatches {
+    /// Jalankan dispatch yang sama dengan ABI geometri, lalu antrekan hasil
+    /// WAT 1217 (atlas umum maupun jalur cepat). Hasil lain tetap milik
+    /// pemanggil; tidak ada eksekusi GPU, diagnostik, atau dispatch virtual.
+    #[must_use]
+    pub fn submit(
+        &mut self,
+        draw: SpriteDraw,
+        context: FastAtlasContext,
+        target: SpriteDispatchTarget,
+        texture: SpriteTexture,
+    ) -> SpriteDispatch {
+        let result = draw.dispatch(context, target);
+        let (vertices, color) = match result {
+            SpriteDispatch::AtlasBatch { vertices, color }
+            | SpriteDispatch::Fast(FastAtlasQuad {
+                vertices,
+                color: FastAtlasColor::Batch(color),
+            }) => (vertices, color),
+            _ => return result,
+        };
+        let batch = self.batches.entry(target.batch().0).or_default();
+        // WAT 1217 hanya melihat ekor: objek dan blend harus sama. Warna
+        // bukan kunci, karena tiap simpul membawa warnanya sendiri.
+        match batch.runs.last_mut() {
+            Some(run) if run.texture == texture && run.blend_mode == context.blend_mode => {
+                run.vertex_count += 4;
+            }
+            _ => batch.runs.push(SpriteBatchRun {
+                texture,
+                blend_mode: context.blend_mode,
+                vertex_count: 4,
+            }),
+        }
+        batch.last_texture = Some(texture);
+        // WAT 1162 menambah empat simpul di ujung dan menumbuhkan kapasitas
+        // setidaknya dua kali lipat bila perlu; tidak memanggil flush.
+        let needed = batch.vertices.len() + 4;
+        let capacity = batch.vertices.capacity();
+        if needed > capacity {
+            batch
+                .vertices
+                .reserve_exact(needed.max(capacity * 2) - batch.vertices.len());
+        }
+        batch
+            .vertices
+            .extend(vertices.map(|xyuv| SpriteBatchVertex { xyuv, color }));
+        result
+    }
+
+    /// Objek terakhir yang ditulis WAT 1217 ke batch +4, termasuk setelah flush.
+    #[must_use]
+    pub fn last_texture(&self, handle: u32) -> Option<SpriteTexture> {
+        self.batches.get(&handle)?.last_texture
+    }
+
+    /// Kuras satu batch seperti WAT 470 mode 0. `indexed` mewakili gerbang
+    /// WAT +42 == 1, bukan tersedianya VBO. Backend menentukan upload, indeks,
+    /// bind GPU, dan pemuatan virtual tekstur. `texture_state` membaca state
+    /// objek yang masih hidup; handle harus tetap valid sampai batch dikuras.
+    ///
+    /// Pemanggil mengatur penghalang render: WAT 632 dapat menguras batch
+    /// global sebelum culling; WAT 1980 mengurasnya sebelum draw langsung.
+    pub fn flush(
+        &mut self,
+        handle: u32,
+        indexed: bool,
+        mut texture_state: impl FnMut(SpriteTexture) -> SpriteBatchTextureState,
+        mut emit: impl FnMut(SpriteBatchEvent<'_>),
+    ) {
+        let Some(batch) = self.batches.get_mut(&handle).filter(|b| !b.runs.is_empty()) else {
+            return;
+        };
+        emit(SpriteBatchEvent::Begin {
+            vertices: &batch.vertices,
+        });
+        let mut first_vertex = 0;
+        let mut previous: Option<SpriteBatchMaterial> = None;
+        for run in &batch.runs {
+            let end = first_vertex + run.vertex_count;
+            let color = batch.vertices[first_vertex].color.rotate_left(8);
+            let material = SpriteBatchMaterial {
+                texture: run.texture,
+                blend_mode: run.blend_mode,
+                color,
+            };
+            // WAT 470 tidak melebur draw lintas entri. State material boleh
+            // tetap aktif jika kedua tekstur tersedia, flag utuh sama, dan
+            // blend serta warna awal sama. Bind tetap dipanggil tiap entri.
+            let reuse = previous.is_some_and(|prev| {
+                prev.blend_mode == material.blend_mode
+                    && prev.color == material.color
+                    && texture_state(prev.texture).compatible(texture_state(material.texture))
+            });
+            if !reuse && let Some(prev) = previous {
+                emit(SpriteBatchEvent::Reset(prev));
+            }
+            emit(SpriteBatchEvent::Bind(material.texture));
+            if !reuse {
+                emit(SpriteBatchEvent::Apply(material));
+            }
+            previous = Some(material);
+            while first_vertex < end {
+                let count = (end - first_vertex).min(4 * MAX_DRAW_QUADS);
+                if indexed {
+                    emit(SpriteBatchEvent::DrawIndexed {
+                        first_vertex,
+                        index_count: count / 4 * 6,
+                    });
+                } else {
+                    batch.triangles.clear();
+                    // WAT 470 menyalin pola 0,1,2,0,2,3 ke buffer kerja.
+                    let (quads, []) =
+                        batch.vertices[first_vertex..first_vertex + count].as_chunks::<4>()
+                    else {
+                        unreachable!("entri batch selalu berisi quad utuh");
+                    };
+                    for &[a, b, c, d] in quads {
+                        batch.triangles.extend([a, b, c, a, c, d]);
+                    }
+                    emit(SpriteBatchEvent::DrawTriangles(&batch.triangles));
+                }
+                first_vertex += count;
+            }
+        }
+        if let Some(prev) = previous {
+            emit(SpriteBatchEvent::Reset(prev));
+        }
+        emit(SpriteBatchEvent::End);
+        batch.runs.clear();
+        batch.vertices.clear();
+        batch.triangles.clear();
     }
 }
 
@@ -383,8 +608,12 @@ impl FastAtlasSprite {
 
 impl FastAtlasContext {
     fn missing_texture(self) -> bool {
-        self.texture_id == 2_000_000_000 && self.texture_name_len == 0
+        missing_texture(self.texture_id, self.texture_name_len)
     }
+}
+
+fn missing_texture(texture_id: i32, name_len: i32) -> bool {
+    texture_id == 2_000_000_000 && name_len == 0
 }
 
 fn batch_culled([top, bottom]: [f32; 2], color: u32, max_y: f32) -> bool {
@@ -549,6 +778,194 @@ mod tests {
                 immediate_is_4789: true,
             },
         )
+    }
+
+    #[test]
+    fn jejak_flush_fifo_memisahkan_entri_dan_memakai_ulang_state() {
+        // Jejak WAT 1217 (+0/+4/+8 pada entri) dan WAT 470 baris
+        // 37372–37586, 38113–38173. ID GPU sengaja sama untuk semua objek.
+        let (mut draw, mut context, mut target) = dispatch_fixture();
+        let [a, b, c] = [11, 22, 33].map(|id| SpriteTexture::new(id).unwrap());
+        let mut batches = SpriteBatches::default();
+        target.default_batch = (7, 0);
+        let first = batches.submit(draw, context, target, a);
+        let SpriteDispatch::AtlasBatch { vertices, color } = first else {
+            panic!("jalur atlas tidak terantre");
+        };
+        let quad_a = vertices.map(|xyuv| SpriteBatchVertex { xyuv, color });
+        let original_color = draw.color;
+        draw.atlas.cell_size = draw.atlas.image_size.map(|n| n as f32);
+        draw.atlas.flip = [false; 2];
+        draw.color = u32::MAX;
+        assert!(matches!(
+            batches.submit(draw, context, target, a),
+            SpriteDispatch::Fast(_)
+        ));
+        draw.color = original_color;
+        for texture in [b, a, c] {
+            let _ = batches.submit(draw, context, target, texture);
+        }
+        context.blend_mode = 1;
+        let _ = batches.submit(draw, context, target, c);
+        target.explicit_batch = (8, 0);
+        let _ = batches.submit(draw, context, target, b);
+        draw.color &= !255;
+        assert!(matches!(
+            batches.submit(draw, context, target, c),
+            SpriteDispatch::Skipped
+        ));
+
+        let material = |texture, blend_mode, color| SpriteBatchMaterial {
+            texture,
+            blend_mode,
+            color,
+        };
+        let state = |texture| SpriteBatchTextureState {
+            texture_id: 1,
+            texture_name_len: 0,
+            flags: if texture == c { 2 } else { 0 },
+        };
+        let mut trace = Vec::new();
+        let mut snapshot = Vec::new();
+        batches.flush(7, true, state, |event| match event {
+            SpriteBatchEvent::Begin { vertices } => {
+                snapshot.extend_from_slice(vertices);
+                trace.push(SpriteBatchEvent::Begin { vertices: &[] });
+            }
+            SpriteBatchEvent::DrawTriangles(_) => panic!("jalur terindeks"),
+            // Buat ulang varian tanpa pinjaman buffer flush.
+            SpriteBatchEvent::Bind(t) => trace.push(SpriteBatchEvent::Bind(t)),
+            SpriteBatchEvent::Apply(m) => trace.push(SpriteBatchEvent::Apply(m)),
+            SpriteBatchEvent::Reset(m) => trace.push(SpriteBatchEvent::Reset(m)),
+            SpriteBatchEvent::DrawIndexed {
+                first_vertex,
+                index_count,
+            } => trace.push(SpriteBatchEvent::DrawIndexed {
+                first_vertex,
+                index_count,
+            }),
+            SpriteBatchEvent::End => trace.push(SpriteBatchEvent::End),
+        });
+        use SpriteBatchEvent::{Apply, Begin, Bind, DrawIndexed, End, Reset};
+        let indexed = |first_vertex, index_count| DrawIndexed {
+            first_vertex,
+            index_count,
+        };
+        let mode2 = 0x64321980;
+        assert_eq!(
+            trace,
+            [
+                Begin { vertices: &[] },
+                Bind(a),
+                Apply(material(a, 2, mode2)),
+                indexed(0, 12),
+                Bind(b),
+                indexed(8, 6),
+                Bind(a),
+                indexed(12, 6),
+                Reset(material(a, 2, mode2)),
+                Bind(c),
+                Apply(material(c, 2, mode2)),
+                indexed(16, 6),
+                Reset(material(c, 2, mode2)),
+                Bind(c),
+                Apply(material(c, 1, original_color)),
+                indexed(20, 6),
+                Reset(material(c, 1, original_color)),
+                End,
+            ]
+        );
+        assert_eq!(std::mem::size_of::<SpriteBatchVertex>(), 20);
+        assert_eq!(snapshot.len(), 24);
+        assert_eq!(snapshot[..4], quad_a);
+        assert!(snapshot[4..8].iter().all(|v| v.color == u32::MAX));
+        assert_eq!(batches.last_texture(7), Some(c));
+        assert_eq!(batches.last_texture(8), Some(b));
+        batches.flush(7, true, state, |_| panic!("batch sudah kosong"));
+
+        batches.flush(8, false, state, |event| match event {
+            SpriteBatchEvent::Begin { vertices } => {
+                assert_eq!(vertices.len(), 4);
+                snapshot = vertices.to_vec();
+            }
+            SpriteBatchEvent::DrawTriangles(vertices) => {
+                assert_eq!(vertices, [0, 1, 2, 0, 2, 3].map(|i| snapshot[i]));
+            }
+            SpriteBatchEvent::DrawIndexed { .. } => panic!("jalur nonindeks"),
+            _ => {}
+        });
+    }
+
+    #[test]
+    fn batch_tumbuh_tanpa_flush_dan_membatasi_draw_bukan_antrean() {
+        let (draw, context, mut target) = dispatch_fixture();
+        let texture = SpriteTexture::new(1).unwrap();
+        let mut batches = SpriteBatches::default();
+        target.default_batch = (7, 0);
+        // Tepat satu quad melewati batas draw WAT 470.
+        for _ in 0..=MAX_DRAW_QUADS {
+            let _ = batches.submit(draw, context, target, texture);
+        }
+        let batch = &batches.batches[&7];
+        assert_eq!(batch.runs.len(), 1);
+        assert_eq!(batch.vertices.len(), (MAX_DRAW_QUADS + 1) * 4);
+        let capacity = batch.vertices.capacity();
+        assert_eq!(capacity, 2 * MAX_DRAW_QUADS * 4);
+        let ptr = batch.vertices.as_ptr();
+        let mut chunks = Vec::new();
+        batches.flush(
+            7,
+            true,
+            |_| unreachable!(),
+            |event| {
+                if let SpriteBatchEvent::DrawIndexed {
+                    first_vertex,
+                    index_count,
+                } = event
+                {
+                    chunks.push((first_vertex, index_count));
+                }
+            },
+        );
+        assert_eq!(chunks, [(0, MAX_DRAW_QUADS * 6), (MAX_DRAW_QUADS * 4, 6)]);
+        let _ = batches.submit(draw, context, target, texture);
+        let batch = &batches.batches[&7];
+        assert_eq!(batch.vertices.len(), 4);
+        assert_eq!(batch.vertices.capacity(), capacity);
+        assert_eq!(batch.vertices.as_ptr(), ptr);
+    }
+
+    #[test]
+    fn flush_memeriksa_ulang_ketersediaan_tekstur() {
+        let (draw, context, mut target) = dispatch_fixture();
+        let [a, b] = [1, 2].map(|id| SpriteTexture::new(id).unwrap());
+        let mut batches = SpriteBatches::default();
+        assert!(matches!(
+            batches.submit(draw, context, target, a),
+            SpriteDispatch::DeferAtlasVirtual { .. }
+        ));
+        assert!(batches.batches.is_empty());
+        target.default_batch = (7, 0);
+        for texture in [a, b, a] {
+            let _ = batches.submit(draw, context, target, texture);
+        }
+        let mut applied = Vec::new();
+        batches.flush(
+            7,
+            true,
+            |texture| SpriteBatchTextureState {
+                texture_id: if texture == b { 2_000_000_000 } else { 1 },
+                texture_name_len: 0,
+                flags: 0,
+            },
+            |event| {
+                if let SpriteBatchEvent::Apply(material) = event {
+                    applied.push(material.texture);
+                }
+            },
+        );
+        // Tekstur yang berubah menjadi hilang memutus reuse, bukan draw.
+        assert_eq!(applied, [a, b, a]);
     }
 
     #[test]
