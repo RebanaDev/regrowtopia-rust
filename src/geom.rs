@@ -1558,6 +1558,81 @@ pub fn const_getter_5658() -> i32 {
     70253
 }
 
+/// WAT `1504`: pembulatan `f64` ke bilangan bulat terdekat (half-to-even).
+///
+/// Eksponen `<= 1021` → `x * 0.0` (nol ber-tanda). Eksponen `> 1074` → `x`.
+/// Selain itu pembulatan round-half-to-even lewat trik `+2^52 - 2^52`, lalu
+/// tanda asal diterapkan ulang.
+#[must_use]
+pub fn round_f64_half_even(x: f64) -> f64 {
+    let bits = x.to_bits() as i64;
+    let exp = ((bits >> 52) as i32) & 2047;
+    if exp <= 1074 {
+        if exp <= 1021 {
+            return x * 0.0;
+        }
+        let a = x.abs();
+        let mut r = a + 4.503_599_627_370_496e15;
+        r -= 4.503_599_627_370_496e15;
+        let frac = r - a;
+        let rounded = if frac > 0.5 {
+            a + frac - 1.0
+        } else {
+            let s = a + frac;
+            if frac <= -0.5 { s + 1.0 } else { s }
+        };
+        return if bits < 0 { -rounded } else { rounded };
+    }
+    x
+}
+
+/// WAT `1088`: bandingkan dua bilangan `f128` yang dipecah jadi `(lo, hi)` `i64`.
+///
+/// Hasil `-1` bila `a < b`, `0` bila sama, `1` bila `a > b` (atau NaN → `1`).
+#[must_use]
+pub fn cmp_f128(a_lo: i64, a_hi: i64, b_lo: i64, b_hi: i64) -> i32 {
+    let mut res = 1i32;
+    'outer: {
+        let ah = (a_hi & i64::MAX) as u64;
+        let bh = (b_hi & i64::MAX) as u64;
+        // Literal WAT `9223090561878065152` = 0x7FFF_0000_0000_0000 (bukan 2^63).
+        const INF: u64 = 9223090561878065152;
+        // Guard: select(cond = ah==INF) → (a_lo!=0) bila sama, selain (ah>INF).
+        if ah > INF || (ah == INF && a_lo != 0) {
+            break 'outer;
+        }
+        if bh > INF || (bh == INF && b_lo != 0) {
+            break 'outer;
+        }
+        if a_lo | b_lo | a_hi | b_hi == 0 {
+            return 0;
+        }
+        if a_hi & b_hi >= 0 {
+            // select: (a_lo <u b_lo) bila a_hi == b_hi, selain (a_hi <s b_hi)
+            let lt = if a_hi == b_hi {
+                (a_lo as u64) < (b_lo as u64)
+            } else {
+                a_hi < b_hi
+            };
+            if lt {
+                return -1;
+            }
+            return i32::from(a_lo ^ b_lo | a_hi ^ b_hi != 0);
+        }
+        // select: (a_lo >u b_lo) bila a_hi == b_hi, selain (a_hi >s b_hi)
+        let gt = if a_hi == b_hi {
+            (a_lo as u64) > (b_lo as u64)
+        } else {
+            a_hi > b_hi
+        };
+        if gt {
+            return -1;
+        }
+        res = i32::from(a_lo ^ b_lo | a_hi ^ b_hi != 0);
+    }
+    res
+}
+
 /// WAT `2542`: geser kiri logis `i64` dengan perilaku WAT.
 ///
 /// Bila `shift < 0` dan `<u -63` (yaitu bukan negasi kecil), hasil `0`.
@@ -2631,6 +2706,65 @@ mod tests {
         assert!(is_id_set_1986(9610));
         assert!(!is_id_set_1986(9611));
         assert!(!is_id_set_1986(7677));
+    }
+
+    #[test]
+    fn round_f64_half_even_matches_wat_1504() {
+        use crate::geom::round_f64_half_even;
+        // Acuan dari eksekusi WAT asli lewat harness.
+        let cases: [(f64, f64); 21] = [
+            (0.0, 0.0),
+            (-0.0, -0.0),
+            (0.5, 1.0),
+            (-0.5, -1.0),
+            (1.5, 2.0),
+            (2.5, 3.0),
+            (-1.5, -2.0),
+            (-2.5, -3.0),
+            (0.499_999_999_999_999_94, 0.0),
+            (1e300, 1e300),
+            (4_503_599_627_370_496.0, 4_503_599_627_370_496.0),
+            (1.000_000_000_000_000_2, 1.0),
+            (-3.7, -4.0),
+            (3.7, 4.0),
+            (4_503_599_627_370_495.5, 4_503_599_627_370_496.0),
+            (f64::NAN, f64::NAN),
+            (f64::INFINITY, f64::INFINITY),
+            (f64::NEG_INFINITY, f64::NEG_INFINITY),
+            (5e-324, 0.0),
+            (2f64.powi(-1075), 0.0),
+            (1e-300, 0.0),
+        ];
+        for (x, want) in cases {
+            let got = round_f64_half_even(x);
+            assert!(
+                (got.is_nan() && want.is_nan()) || got.to_bits() == want.to_bits(),
+                "1504({x}) = {got}, mau {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn cmp_f128_matches_wat_1088() {
+        use crate::geom::cmp_f128;
+        // Acuan dari eksekusi WAT asli lewat harness.
+        let cases: [(i64, i64, i64, i64, i32); 12] = [
+            (0, 0, 0, 0, 0),
+            (1, 0, 2, 0, -1),
+            (2, 0, 1, 0, 1),
+            (1, 0, 1, 0, 0),
+            (-1, 0, 0, 0, 1),
+            (0, -1, 0, 0, 1),
+            (0, 0, 0, -1, 1),
+            (-5, -1, -5, -1, 1),
+            (5, 1, 5, 1, 0),
+            (3, 0, 3, 1, -1),
+            (1, 0x7ff8_0000_0000_0000, 0, 0, 1),
+            (0, 0, 1, 0x7ff8_0000_0000_0000, -1),
+        ];
+        for (al, ah, bl, bh, want) in cases {
+            assert_eq!(cmp_f128(al, ah, bl, bh), want, "1088({al},{ah},{bl},{bh})");
+        }
     }
 
     #[test]

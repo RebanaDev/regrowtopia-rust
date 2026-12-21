@@ -66,6 +66,24 @@ const vectors = {
       0x40f0000000000000n, 0x40efffffffffffffn, 0x433fffffffffffffn,
     ]],
   },
+  1504: {
+    name: "geom_round_f64_half_even",
+    args: [[
+      0, -0, 0.5, -0.5, 1.5, 2.5, -1.5, -2.5, 0.49999999999999994, 1e300,
+      4.503599627370496e15, 1.0000000000000002, -3.7, 3.7, 4503599627370495.5,
+      Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** -1074,
+      2 ** -1075, 1e-300,
+    ]],
+  },
+  1088: {
+    name: "geom_cmp_f128",
+    args: [
+      [0n, 0n, 0n, 0n], [1n, 0n, 2n, 0n], [2n, 0n, 1n, 0n], [1n, 0n, 1n, 0n],
+      [-1n, 0n, 0n, 0n], [0n, -1n, 0n, 0n], [0n, 0n, 0n, -1n], [-5n, -1n, -5n, -1n],
+      [5n, 1n, 5n, 1n], [3n, 0n, 3n, 1n], [1n, 0x7ff8000000000000n, 0n, 0n],
+      [0n, 0n, 1n, 0x7ff8000000000000n],
+    ],
+  },
   1986: {
     name: "geom_is_id_set_1986",
     args: [[
