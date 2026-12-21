@@ -1,5 +1,5 @@
-//! Tahap emisi geometri permukaan WAT 4596: sesudah klasifikasi dan
-//! penelusuran tetangga, sebelum unggah 44 byte per simpul oleh WAT 1416.
+//! Klasifikasi untuk pass permukaan WAT 4596 dan emisi geometri sebelum
+//! unggah 44 byte per simpul oleh WAT 1416.
 //! WAT 5702 memanggil builder lewat slot 3851, lalu mengirim buffer yang sama
 //! lewat slot 3824 (WAT 3168 → 1416), bersama rentang gambar per tekstur.
 
@@ -30,7 +30,184 @@ pub enum SurfaceKind {
     WetFilm = 6,
 }
 
+/// Kelas lookup WAT 809; kode ini bukan atribut `kind` simpul.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReflectionClass {
+    None = 0,
+    Flagged = 1,
+    Ice = 2,
+    Reflective = 3,
+    Mirror = 4,
+    Special = 11,
+}
+
+/// Metadata definisi item yang dibaca pass permukaan.
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceItem {
+    pub id: u32,
+    pub item_type: u8,
+    pub byte_5: u8,
+    pub byte_52: u8,
+}
+
+impl SurfaceItem {
+    #[must_use]
+    pub fn reflection_class(self) -> ReflectionClass {
+        use ReflectionClass::{Ice, Mirror, None, Reflective, Special};
+
+        if self.item_type == 29 || self.id == 5602 {
+            Ice
+        } else if matches!(self.item_type, 3 | 80)
+            || matches!(
+                self.id,
+                // Daftar WAT 880.
+                242 | 1796
+                    | 2408
+                    | 2950
+                    | 4428
+                    | 4802
+                    | 5260
+                    | 5814
+                    | 5980
+                    | 7188
+                    | 9640
+                    | 10410
+                    | 11550
+                    | 11586
+                    | 11902
+                    | 12654
+            )
+        {
+            Special
+        } else if matches!(self.id, 262 | 548 | 1610 | 1612) {
+            Reflective
+        } else if matches!(self.id, 1872 | 1926 | 5468 | 7740) {
+            Mirror
+        } else if self.byte_5 == 1 {
+            Reflective
+        } else {
+            None
+        }
+    }
+}
+
+/// Masukan lokal untuk lookup tetangga, tanpa membawa penyimpanan dunia.
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceTile {
+    pub foreground: u16,
+    pub background: u16,
+    pub flags: u16,
+    pub extra_kind: u32,
+}
+
+impl SurfaceTile {
+    /// WAT 809 memilih definisi foreground, atau background hanya jika foreground nol.
+    #[must_use]
+    pub fn reflection_class(
+        self,
+        item_at: impl FnOnce(u16) -> Option<SurfaceItem>,
+    ) -> ReflectionClass {
+        if self.flags & 0x0400 != 0 {
+            return ReflectionClass::Flagged;
+        }
+        let slot = if self.foreground != 0 {
+            self.foreground
+        } else {
+            self.background
+        };
+        item_at(slot).map_or(ReflectionClass::None, SurfaceItem::reflection_class)
+    }
+
+    /// Predikat tetangga film basah WAT 2717. Pemanggil memasok baris penghalang
+    /// pertama yang biasanya dicari dan disimpan oleh WAT 1732.
+    #[must_use]
+    pub fn blocks_wet_film_edge(
+        self,
+        at_first_blocking_row: bool,
+        item_at: impl FnOnce(u16) -> Option<SurfaceItem>,
+    ) -> bool {
+        if !at_first_blocking_row || self.foreground == 0 || self.flags & 0x0400 != 0 {
+            return false;
+        }
+        let Some(item) = item_at(self.foreground) else {
+            return false;
+        };
+        let bit_6 = self.flags & 64 != 0;
+        item.reflection_class() == ReflectionClass::None
+            && item.item_type != 16
+            && (item.byte_52 == 1 || matches!((self.extra_kind, bit_6), (4, false) | (9, true)))
+    }
+}
+
+/// Kekuatan film dan hasil lookup WAT 2717 di kanan rekaman tanpa tile.
+/// WAT memakai koordinat (0, 0) untuk rekaman ini, jadi sisi kiri di luar grid.
+#[derive(Clone, Copy, Debug)]
+pub struct WetFilm {
+    pub strength: f32,
+    pub right_blocked: bool,
+}
+
 impl SurfaceQuad {
+    /// Klasifikasi dan geometri WAT 4596 untuk rekaman yang tidak menunjuk tile.
+    /// Rekaman dengan tile terpasang memakai jalur ketinggian dan tetangga lain.
+    #[must_use]
+    pub fn from_item_without_tile(
+        positions: [[f32; 2]; 4],
+        mask_uv: [[f32; 2]; 4],
+        item: SurfaceItem,
+        screen: [f32; 2],
+        observer_x: f32,
+        wet: WetFilm,
+    ) -> Option<Self> {
+        let [width, height] = screen;
+        if !(width > 0.0 && height > 0.0) {
+            return None;
+        }
+        let [y0, y1, y2, y3] = positions.map(|p| p[1]);
+        let material_base = (if y0 > y1 { y1 } else { y0 }) / height;
+        let material_z = (if y3 > y2 { y3 } else { y2 }) / height - material_base;
+        if material_z <= 0.0 {
+            return None;
+        }
+        let (kind, material_w, edge_flags) = match item.reflection_class() {
+            ReflectionClass::Ice => (SurfaceKind::Ice, 15.0, 15),
+            ReflectionClass::Special => (SurfaceKind::Reflective, 3.0, 0),
+            ReflectionClass::Reflective => {
+                let w = match item.id {
+                    1610 => 1.0,
+                    1612 => 2.0,
+                    _ => 0.0,
+                };
+                (SurfaceKind::Reflective, w, 0)
+            }
+            ReflectionClass::Mirror => (SurfaceKind::Mirror, 0.0, 0),
+            ReflectionClass::None if wet.strength <= 0.0 => return None,
+            ReflectionClass::None => (
+                SurfaceKind::WetFilm,
+                wet.strength,
+                1 | (u32::from(!wet.right_blocked) << 1),
+            ),
+            // Kelas 1 hanya berasal dari flag tile, bukan definisi item.
+            ReflectionClass::Flagged => unreachable!(),
+        };
+        let quad = Self {
+            positions,
+            mask_uv,
+            material_base,
+            material_offsets: [0.0; 4],
+            material_z,
+            material_w,
+            edge_flags,
+            kind,
+        };
+        Some(if kind == SurfaceKind::Mirror {
+            quad.with_mirror_axis(width, observer_x)
+        } else {
+            quad
+        })
+    }
+
     /// Cabang cermin WAT 4596: sumbu X pusat quad di layar dan pilihan
     /// arah relatif terhadap X pengamat yang sudah dinormalisasi.
     #[must_use]
