@@ -581,6 +581,161 @@ with sync_playwright() as playwright:
                         bindings();
                         check(gl.getError() === gl.NO_ERROR, `${api}: galat WebGL`);
                     }
+
+                    // Referensi memakai kedua shader asli WAT 1704, dengan urutan draw WAT 1416.
+                    const maskA = gl.createTexture(), maskB = gl.createTexture(), occlusion = gl.createTexture();
+                    try {
+                        const cw = 12, ch = 8;
+                        const scene = local;
+                        gl.activeTexture(gl.TEXTURE0);
+                        if (is2) gl.bindSampler(0, null);
+                        image(scene, cw, ch, new Uint8Array(cw * ch * 4).map((_, i) => {
+                            const x = (i >> 2) % cw, y = Math.floor((i >> 2) / cw);
+                            return [13 + 18*x, 27 + 22*y, (31*x + 23*y) % 256, 9 + 2*x][i % 4];
+                        }));
+                        const alpha = values => new Uint8Array(values.flatMap(a => [239, 17, 103, a]));
+                        image(maskA, 3, 2, alpha([0, 42, 255, 0, 42, 255]));
+                        image(maskB, 3, 2, alpha([255, 77, 0, 255, 77, 0]));
+                        for (const texture of [maskA, maskB]) {
+                            gl.bindTexture(gl.TEXTURE_2D, texture);
+                            for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
+                                gl.texParameteri(gl.TEXTURE_2D, p, gl.NEAREST);
+                        }
+                        image(occlusion, 1, ch, alpha([255, 255, 128, 128, 0, 0, 0, 0]));
+                        const quad = (kind, y, z, p, flags, reverse = false) => {
+                            const data = [];
+                            for (const [s, t] of [[0, 0], [0, 1], [1, 1], [0, 0], [1, 1], [1, 0]])
+                                data.push(s, t, s, t, kind, y, z, p, reverse ? 1-s : s, t, flags);
+                            return data;
+                        };
+                        const vertices = new Float32Array([
+                            ...quad(3, 0.48, 0.28, 4, 0), ...quad(2, 0.57, 0.16, 15 + 16 + 128 + 256, 15 + 32),
+                            ...quad(4, 0.45, 0.24, 0.2, 0, true), ...quad(6, 0.61, 0.21, 0.83, 3),
+                            ...quad(3, 0.43, 0.33, 1, 0), ...quad(3, 0.57, 0.29, 2, 0),
+                            ...quad(3, 0.64, 0.21, 3, 0),
+                        ]);
+                        const layers = [{texture: maskA, first: 6, count: 6}, {texture: maskB, first: 12, count: 12},
+                            {texture: maskA, first: 30, count: 12}];
+                        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+                        gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STREAM_DRAW);
+                        const clear = [19, 43, 79, 59];
+                        const clearTarget = () => {
+                            gl.disable(gl.SCISSOR_TEST);
+                            gl.colorMask(true, true, true, true);
+                            gl.clearColor(...clear.map(v => v / 255));
+                            gl.clear(gl.COLOR_BUFFER_BIT);
+                        };
+                        const settings = (clipped) => {
+                            gl.viewport(2, 1, cw, ch);
+                            gl.scissor(3, 2, cw - 2, ch - 2);
+                            if (clipped) gl.enable(gl.SCISSOR_TEST);
+                            gl.colorMask(true, !clipped, true, true);
+                            gl.blendEquationSeparate(clipped ? gl.FUNC_REVERSE_SUBTRACT : gl.FUNC_ADD, gl.FUNC_ADD);
+                        };
+                        const pixels = () => read(0, 0, 16, 12);
+                        const binds = (...textures) => textures.forEach((texture, unit) => {
+                            gl.activeTexture(gl.TEXTURE0 + unit);
+                            gl.bindTexture(gl.TEXTURE_2D, texture);
+                            if (is2) gl.bindSampler(unit, null);
+                        });
+                        const scenarios = [
+                            { time: 17.25, light: 1, layers, occlusion },
+                            { time: 64.75, light: 0, layers: layers.slice(0, 2) },
+                            { time: 27, light: 3, layers: [], occlusion, clipped: true,
+                                sky: [0.24, 0.7, -0.71, -0.62], worldTiles: [-7, 4.6, 9.25, 15.2] },
+                            { time: 17.25, light: 1, layers, occlusion: null },
+                            { time: 17.25, light: 1, layers: [] },
+                            { time: 17.25, light: 1, layers: [{texture: maskA, first: 0, count: 6}], occlusion },
+                        ];
+                        const frames = [];
+                        for (const [index, s] of scenarios.entries()) {
+                            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                            clearTarget();
+                            settings(s.clipped);
+                            binds(scene, sentinel, maskA, s.occlusion || scene);
+                            gl.disable(gl.DEPTH_TEST);
+                            gl.disable(gl.CULL_FACE);
+                            gl.enable(gl.BLEND);
+                            gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+                            const set = (name, value) => gl.uniform1i(uniform(name), value);
+                            for (const name of ['uScene', 'uTileMask', 'uOcclusion', 'uTileMaskEnabled', 'uOcclusionEnabled'])
+                                set(name, 0);
+                            gl.uniform1f(uniform('uTime'), s.time);
+                            gl.uniform1f(uniform('uLight'), s.light);
+                            gl.uniform1f(uniform('uAspect'), cw/ch);
+                            gl.uniform4fv(uniform('uSky'), s.sky || [0.75, s.light === 1 ? 0.36 : 0.2, 0.7071, -0.7071]);
+                            gl.uniform4fv(uniform('uWorldTiles'), s.worldTiles || [0, 0, cw/ch*17.5, 18]);
+                            const draw = (first, count) => gl.drawArrays(gl.TRIANGLES, first, count);
+                            draw(0, s.layers.length ? s.layers[0].first : vertices.length / 11);
+                            if (s.layers.length) {
+                                set('uTileMaskEnabled', 1);
+                                set('uTileMask', 2);
+                                if (s.occlusion) { set('uOcclusionEnabled', 1); set('uOcclusion', 3); }
+                                gl.activeTexture(gl.TEXTURE2);
+                                for (const layer of s.layers) {
+                                    gl.bindTexture(gl.TEXTURE_2D, layer.texture);
+                                    draw(layer.first, layer.count);
+                                }
+                            }
+                            const expected = pixels();
+                            frames.push(expected);
+                            clearTarget();
+                            settings(s.clipped);
+                            const savedTextures = [sentinel, maskA, local, maskB];
+                            binds(...savedTextures);
+                            if (is2) savedTextures.forEach((_, i) => gl.bindSampler(i, sampler));
+                            gl.activeTexture(gl.TEXTURE5);
+                            gl.bindTexture(gl.TEXTURE_2D, sentinel);
+                            if (is2) gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbo);
+                            gl.disable(gl.BLEND);
+                            gl.enable(gl.DEPTH_TEST);
+                            gl.enable(gl.CULL_FACE);
+                            gl.blendFuncSeparate(gl.ZERO, gl.ONE, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                            const before = [...state(), gl.getParameter(gl.BLEND_EQUATION_RGB), gl.getParameter(gl.BLEND_EQUATION_ALPHA)];
+                            const options = { ...s, scene, vertices };
+                            if (index === 0) {
+                                check(!pass.drawMaskedSurfaces({ ...options, layers: [layers[0], layers[0]] }) &&
+                                    !pass.drawMaskedSurfaces({ ...options, vertices: originalQuad }) &&
+                                    !pass.drawMaskedSurfaces({ ...options, vertices: new Float32Array(originalQuad) }),
+                                    `${api}: tolak rentang tumpang tindih, layout/kind yang tidak didukung`);
+                            }
+                            check(pass.drawMaskedSurfaces(options), `${api}: draw material ber-mask`);
+                            equal([...state(), gl.getParameter(gl.BLEND_EQUATION_RGB), gl.getParameter(gl.BLEND_EQUATION_ALPHA)],
+                                before, `${api}: state raster dan persamaan blend dipertahankan`);
+                            check(gl.getParameter(gl.CURRENT_PROGRAM) === reference && gl.getParameter(vaoBinding) === vao &&
+                                gl.getParameter(gl.ARRAY_BUFFER_BINDING) === buffer && gl.getVertexAttribOffset(2, gl.VERTEX_ATTRIB_ARRAY_POINTER) === 32,
+                                `${api}: binding program, VAO, dan buffer`);
+                            check(gl.getParameter(gl.ACTIVE_TEXTURE) === gl.TEXTURE5 && gl.getParameter(gl.TEXTURE_BINDING_2D) === sentinel &&
+                                gl.getParameter(gl.FRAMEBUFFER_BINDING) === null, `${api}: unit aktif dan FBO gambar`);
+                            savedTextures.forEach((texture, i) => {
+                                gl.activeTexture(gl.TEXTURE0 + i);
+                                check(gl.getParameter(gl.TEXTURE_BINDING_2D) === texture &&
+                                    (!is2 || gl.getParameter(gl.SAMPLER_BINDING) === sampler), `${api}: state unit ${i}`);
+                            });
+                            if (is2) {
+                                check(gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) === fbo, `${api}: FBO baca tetap`);
+                                gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+                            }
+                            const actual = pixels();
+                            const diff = actual.findIndex((value, i) => Math.abs(value - expected[i]) > 1);
+                            check(diff < 0, `${api}: kasus mask ${index}, byte ${diff}: ${actual[diff]} != ${expected[diff]}`);
+                            check(gl.getError() === gl.NO_ERROR, `${api}: mask/layer tanpa galat GL`);
+                        }
+                        const differs = (a, b) => frames[a].some((v, i) => Math.abs(v - frames[b][i]) > 4);
+                        check(differs(0, 3) && differs(3, 4), `${api}: occlusion dan mask mengubah piksel`);
+                        const at = (x, y) => [...frames[5].slice(4*(16*y+x), 4*(16*y+x)+4)];
+                        equal(at(3, 7), clear, `${api}: buang fragmen saat alpha mask nol`);
+                        equal(at(12, 1), clear, `${api}: buang fragmen saat occlusion penuh di bawah`);
+                        check(at(8, 7)[3] > clear[3] && at(8, 7)[3] < at(12, 7)[3], `${api}: alpha mask parsial`);
+                        const active = pass.beginCapturedAlpha();
+                        check(active && !pass.drawMaskedSurfaces({ vertices, scene, layers }) && pass.end(),
+                            `${api}: draw permukaan ditolak selama pass capture`);
+                        pass.dispose();
+                        check(!pass.drawMaskedSurfaces({ vertices, scene, layers }) && gl.isTexture(scene) &&
+                            gl.isTexture(maskA) && gl.isTexture(occlusion), `${api}: dispose tidak menghapus tekstur pemanggil`);
+                    } finally {
+                        [maskA, maskB, occlusion].forEach(t => gl.deleteTexture(t));
+                    }
                 } finally {
                     pass.dispose();
                     check(!pass.compositeCaptured() && !pass.beginCapturedAlpha(), `${api}: dispose`);
@@ -594,7 +749,7 @@ with sync_playwright() as playwright:
             }
             compareComposite('webgl');
             compareComposite('webgl2');
-            return 'Lulus: sprite, blend legacy, pass normal/alpha, serta komposit diferensial GLSL pada WebGL 1/2';
+            return 'Lulus: sprite, blend legacy, pass normal/alpha, serta diferensial GLSL material 11 dan 2/3/4/6 pada WebGL 1/2';
         }''', original_composite())
         print(result)
     finally:
