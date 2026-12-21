@@ -1049,4 +1049,40 @@ mod tests {
             assert_eq!(sandbox.status(), LuaStatus::Running, "{} harus Running", name);
         }
     }
+
+    #[test]
+    fn update_all_lua_scripts_tidak_panic() {
+        let scripts = [
+            "client_tools.lua",
+            "packet_inspector.lua",
+            "proton_custom_components.lua",
+            "proton_dirt_department.lua",
+            "proton_dirt_reactor.lua",
+            "proton_hud.lua",
+            "proton_modern_dialog.lua",
+            "proton_pocket_universe.lua",
+            "proton_uno.lua",
+            "sandbox_runtime.lua",
+        ];
+        let host: Rc<RefCell<dyn LuaHost>> = Rc::new(RefCell::new(TestHost));
+        for name in scripts {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("lua")
+                .join(name);
+            let source = std::fs::read_to_string(&path)
+                .unwrap_or_else(|_| panic!("baca {}", name));
+            let config = LuaSandboxConfig {
+                name: name.into(),
+                source,
+                start_time_ms: 0.0,
+            };
+            let mut sandbox = LuaSandbox::new(config, Rc::clone(&host)).unwrap();
+            sandbox.load_script().unwrap_or_else(|e| panic!("gagal load {}: {}", name, e));
+            // Beberapa tik update untuk memastikan timer dan komponen tidak panic.
+            for _ in 0..5 {
+                sandbox.update(16.0).unwrap_or_else(|e| panic!("gagal update {}: {}", name, e));
+            }
+            assert_eq!(sandbox.status(), LuaStatus::Running, "{} harus Running setelah update", name);
+        }
+    }
 }
