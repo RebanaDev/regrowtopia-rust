@@ -14,21 +14,120 @@ fn texture(index: usize) -> SpriteTexture {
     SpriteTexture::new(1024 + u32::try_from(index).unwrap() * 128).unwrap()
 }
 
-fn encode(vertices: &[SpriteBatchVertex]) -> String {
-    let mut bytes = String::with_capacity(vertices.len() * 40);
-    for vertex in vertices {
-        for word in vertex
-            .xyuv
-            .map(f32::to_bits)
-            .into_iter()
-            .chain([vertex.color])
-        {
-            for byte in word.to_le_bytes() {
-                write!(bytes, "{byte:02x}").unwrap();
-            }
+type TextureFixture = (i32, u8, i32, i32);
+
+fn hex(bytes: &[u8]) -> String {
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(encoded, "{byte:02x}").unwrap();
+    }
+    encoded
+}
+
+fn attributes(values: [gpu::Attribute; 3]) -> String {
+    values
+        .map(|a| {
+            format!(
+                "{},{},{},{},{},{}",
+                a.index,
+                a.size,
+                a.data_type,
+                u8::from(a.normalized),
+                a.stride,
+                a.offset
+            )
+        })
+        .join(" ")
+}
+
+fn data(data: gpu::Data<'_>) -> String {
+    match data {
+        gpu::Data::BufferOffset(offset) => format!("offset:{offset}"),
+        gpu::Data::Client(bytes) => hex(bytes),
+    }
+}
+
+struct Trace<'a> {
+    lines: &'a mut Vec<String>,
+    textures: &'a [TextureFixture],
+    allowed: u8,
+}
+
+impl gpu::Backend for Trace<'_> {
+    fn create_buffer(&mut self, target: u32) -> Option<NonZeroU32> {
+        self.lines.push(format!("create {target}"));
+        let kind = if target == 34962 { 1 } else { 2 };
+        NonZeroU32::new(if self.allowed & kind != 0 {
+            100 + u32::from(kind)
+        } else {
+            0
+        })
+    }
+
+    fn texture_state(&mut self, texture: SpriteTexture) -> SpriteBatchTextureState {
+        self.lines.push(format!("state {texture}"));
+        let i = ((texture.get() - 1024) / 128) as usize;
+        let (texture_id, flags, _, texture_name_len) = self.textures[i];
+        SpriteBatchTextureState {
+            texture_id,
+            flags,
+            texture_name_len,
         }
     }
-    bytes
+
+    fn command(&mut self, command: gpu::Command<'_>) {
+        use gpu::Command::*;
+        let material =
+            |tag,
+             SpriteBatchMaterial {
+                 texture,
+                 blend_mode,
+                 color,
+             }| { format!("{tag} {texture} {blend_mode} {color}") };
+        self.lines.push(match command {
+            Begin => "begin".to_owned(),
+            BindTexture(t) => format!("bind {t}"),
+            Apply(m) => material("apply", m),
+            Reset(m) => material("reset", m),
+            BindBuffer { target, buffer } => {
+                format!("buffer {target} {}", buffer.map_or(0, NonZeroU32::get))
+            }
+            BufferData {
+                target,
+                bytes,
+                usage,
+            } => format!("upload {target} {usage} {}", hex(bytes)),
+            DrawElements {
+                mode,
+                count,
+                index_type,
+                indices,
+                vertices,
+                attributes: layout,
+            } => {
+                format!(
+                    "elements {mode} {count} {index_type} {} {} {}",
+                    attributes(layout),
+                    data(vertices),
+                    data(indices)
+                )
+            }
+            DrawArrays {
+                mode,
+                first,
+                count,
+                vertices,
+                attributes: layout,
+            } => {
+                format!(
+                    "arrays {mode} {first} {count} {} {}",
+                    attributes(layout),
+                    hex(vertices)
+                )
+            }
+            End => "end".to_owned(),
+        });
+    }
 }
 
 #[test]
@@ -60,25 +159,25 @@ fn wat_470_mode_0_trace_matches_rust() {
     ];
     let at_limit = [(0, 2, 16_384, COLOR)];
     let chunks = [(1, 2, 1, COLOR), (0, 2, 16_385, COLOR), (1, 2, 1, COLOR)];
-    let scenes: [(&str, u8, &[_]); 8] = [
-        ("empty-indexed", 1, &[]),
-        ("empty-nonindexed", 0, &[]),
-        ("transitions-indexed", 1, &boundaries),
-        ("transitions-nonindexed", 2, &boundaries), // The gate is exactly 1.
-        ("at-limit-indexed", 1, &at_limit),
-        ("at-limit-nonindexed", 0, &at_limit),
-        ("split-indexed", 1, &chunks),
-        ("split-nonindexed", 0, &chunks),
+    // (Name, index gate, successful buffer creation mask, flush rounds, runs.)
+    let scenes: [(_, _, _, _, &[_]); 12] = [
+        ("empty-indexed", 1, 3, 1, &[]),
+        ("empty-nonindexed", 0, 3, 1, &[]),
+        ("transitions-indexed", 1, 3, 2, &boundaries),
+        ("transitions-nonindexed", 2, 3, 1, &boundaries),
+        ("at-limit-indexed", 1, 3, 1, &at_limit),
+        ("at-limit-nonindexed", 0, 3, 1, &at_limit),
+        ("split-indexed", 1, 3, 1, &chunks),
+        ("split-nonindexed", 0, 3, 1, &chunks),
+        ("split-client-indexed", 1, 0, 1, &chunks),
+        ("only-vertex-then-retry", 1, 1, 2, &boundaries),
+        ("only-index-then-retry", 1, 2, 2, &boundaries),
+        ("neither-buffer-then-retry", 1, 0, 2, &boundaries),
     ];
     let mut input = String::new();
     let mut actual = Vec::new();
-    let mut state_reads = 0;
-    let mut draws = 0;
-    let mut binds = 0;
-    let mut applies = 0;
-    let mut resets = 0;
-    for (name, gate, runs) in scenes {
-        writeln!(input, "scene {name} {gate}").unwrap();
+    for (name, gate, allowed, rounds, runs) in scenes {
+        writeln!(input, "scene {name} {gate} {allowed}").unwrap();
         actual.push(format!("scene {name}"));
         for (i, (id, flags, live_blend, name_len)) in textures.into_iter().enumerate() {
             writeln!(
@@ -108,74 +207,36 @@ fn wat_470_mode_0_trace_matches_rust() {
                 });
             }
         }
-        input.push_str("flush\n");
-        let mut batches = SpriteBatches {
-            batches: BTreeMap::from([(7, batch)]),
+        writeln!(input, "flush {rounds}").unwrap();
+        let mut batches = SpriteBatches::default();
+        let mut trace = Trace {
+            lines: &mut actual,
+            textures: &textures,
+            allowed,
         };
-        let trace = std::cell::RefCell::new(&mut actual);
-        batches.flush(
-            7,
-            gate == 1,
-            |t| {
-                trace.borrow_mut().push(format!("state {t}"));
-                state_reads += 1;
-                let i = usize::try_from((t.get() - 1024) / 128).unwrap();
-                let (texture_id, flags, _, texture_name_len) = textures[i];
-                SpriteBatchTextureState {
-                    texture_id,
-                    texture_name_len,
-                    flags,
-                }
-            },
-            |event| {
-                let material =
-                    |tag,
-                     SpriteBatchMaterial {
-                         texture,
-                         blend_mode,
-                         color,
-                     }| { format!("{tag} {texture} {blend_mode} {color}") };
-                let line = match event {
-                    SpriteBatchEvent::Begin { vertices } => format!("begin {}", encode(vertices)),
-                    SpriteBatchEvent::Bind(t) => {
-                        binds += 1;
-                        format!("bind {t}")
-                    }
-                    SpriteBatchEvent::Apply(m) => {
-                        applies += 1;
-                        material("apply", m)
-                    }
-                    SpriteBatchEvent::Reset(m) => {
-                        resets += 1;
-                        material("reset", m)
-                    }
-                    SpriteBatchEvent::DrawIndexed {
-                        first_vertex,
-                        index_count,
-                    } => {
-                        draws += 1;
-                        format!("indexed {first_vertex} {index_count}")
-                    }
-                    SpriteBatchEvent::DrawTriangles(vertices) => {
-                        draws += 1;
-                        format!("triangles {} {}", vertices.len(), encode(vertices))
-                    }
-                    SpriteBatchEvent::End => "end".to_owned(),
-                };
-                trace.borrow_mut().push(line);
-            },
-        );
-        let drained = &batches.batches[&7];
-        assert!(
-            drained.runs.is_empty() && drained.vertices.is_empty(),
-            "{name}"
-        );
-        batches.flush(
-            7,
-            gate == 1,
-            |_| panic!("second flush queried texture state: {name}"),
-            |_| panic!("second flush emitted an event: {name}"),
-        );
+        for round in 0..rounds {
+            let queued = batches.batches.entry(7).or_default();
+            queued
+                .runs
+                .extend(batch.runs.iter().map(|run| SpriteBatchRun { ..*run }));
+            queued.vertices.extend_from_slice(&batch.vertices);
+            if round > 0 {
+                trace.allowed = 3;
+            }
+            batches.flush_gpu(7, gate, &mut trace);
+            let drained = &batches.batches[&7];
+            assert!(
+                drained.runs.is_empty() && drained.vertices.is_empty(),
+                "{name}"
+            );
+            let len = trace.lines.len();
+            batches.flush_gpu(7, gate, &mut trace);
+            assert_eq!(
+                trace.lines.len(),
+                len,
+                "second flush must be silent: {name}"
+            );
+        }
     }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let wat = std::env::var_os("REGROWTOPIA_ORIGINAL_WAT")
@@ -226,8 +287,13 @@ fn wat_470_mode_0_trace_matches_rust() {
         expected.len(),
         "WAT 470 trace length after {scene}"
     );
+    let draws = actual
+        .iter()
+        .filter(|s| s.starts_with("elements ") || s.starts_with("arrays "))
+        .count();
+    let uploads = actual.iter().filter(|s| s.starts_with("upload ")).count();
     println!(
-        "OK: WAT 470 mode 0, {} matching scenes ({draws} draws, {binds} binds, {applies} applies, {resets} resets, {state_reads} state reads; {} events total).",
+        "OK: WAT 470 mode 0, {} matching scenes ({draws} draws, {uploads} uploads; {} events total).",
         scenes.len(),
         actual.len() - scenes.len()
     );

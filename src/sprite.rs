@@ -2,6 +2,8 @@
 
 use std::{collections::BTreeMap, num::NonZeroU32};
 
+pub mod gpu;
+
 /// Masukan geometri; ukuran sel sprite (f32) berbeda dari ukuran gambar (i32)
 /// yang dipakai untuk menormalkan koordinat pada tekstur penyimpanan.
 #[derive(Clone, Copy, Debug)]
@@ -322,6 +324,7 @@ struct SpriteBatch {
     vertices: Vec<SpriteBatchVertex>,
     triangles: Vec<SpriteBatchVertex>,
     last_texture: Option<SpriteTexture>,
+    gpu_buffers: gpu::Buffers,
 }
 
 const MAX_DRAW_QUADS: usize = 16_384;
@@ -389,24 +392,50 @@ impl SpriteBatches {
         self.batches.get(&handle)?.last_texture
     }
 
-    /// Kuras satu batch seperti WAT 470 mode 0. `indexed` mewakili gerbang
-    /// WAT +42 == 1, bukan tersedianya VBO. Backend menentukan upload, indeks,
-    /// bind GPU, dan pemuatan virtual tekstur. `texture_state` membaca state
-    /// objek yang masih hidup; handle harus tetap valid sampai batch dikuras.
+    /// Drain the mode 0 CPU trace without preparing GPU commands. `indexed`
+    /// represents the index gate, not buffer availability. For renderer
+    /// commands use [`Self::flush_gpu`]. Texture handles must stay valid until
+    /// the queue is drained; queries read live texture state.
     ///
-    /// Pemanggil mengatur penghalang render: WAT 632 dapat menguras batch
-    /// global sebelum culling; WAT 1980 mengurasnya sebelum draw langsung.
+    /// The caller owns flush barriers: WAT 632 may flush before culling, and
+    /// WAT 1980 flushes before an immediate draw.
     pub fn flush(
         &mut self,
         handle: u32,
         indexed: bool,
-        mut texture_state: impl FnMut(SpriteTexture) -> SpriteBatchTextureState,
+        texture_state: impl FnMut(SpriteTexture) -> SpriteBatchTextureState,
         mut emit: impl FnMut(SpriteBatchEvent<'_>),
     ) {
-        let Some(batch) = self.batches.get_mut(&handle).filter(|b| !b.runs.is_empty()) else {
+        if let Some(batch) = self.batches.get_mut(&handle) {
+            let mut texture_state = texture_state;
+            batch.flush_events(
+                indexed,
+                &mut (),
+                |(), t| texture_state(t),
+                |(), _, e| emit(e),
+            );
+        }
+    }
+}
+
+impl SpriteBatch {
+    fn flush_events<S>(
+        &mut self,
+        indexed: bool,
+        sink: &mut S,
+        mut texture_state: impl FnMut(&mut S, SpriteTexture) -> SpriteBatchTextureState,
+        mut event: impl FnMut(&mut S, &mut gpu::Buffers, SpriteBatchEvent<'_>),
+    ) {
+        if self.runs.is_empty() {
             return;
-        };
-        emit(SpriteBatchEvent::Begin {
+        }
+        let batch = self;
+        macro_rules! emit {
+            ($event:expr) => {
+                event(sink, &mut batch.gpu_buffers, $event)
+            };
+        }
+        emit!(SpriteBatchEvent::Begin {
             vertices: &batch.vertices,
         });
         let mut first_vertex = 0;
@@ -425,28 +454,28 @@ impl SpriteBatches {
             let reuse = previous.is_some_and(|prev| {
                 // WAT checks the previous texture first and skips the next
                 // lookup if it is missing. Availability precedes blend/color.
-                let prev_state = texture_state(prev.texture);
+                let prev_state = texture_state(sink, prev.texture);
                 if prev_state.is_missing() {
                     return false;
                 }
-                let next_state = texture_state(material.texture);
+                let next_state = texture_state(sink, material.texture);
                 !next_state.is_missing()
                     && prev.blend_mode == material.blend_mode
                     && prev.color == material.color
                     && prev_state.flags == next_state.flags
             });
             if !reuse && let Some(prev) = previous {
-                emit(SpriteBatchEvent::Reset(prev));
+                emit!(SpriteBatchEvent::Reset(prev));
             }
-            emit(SpriteBatchEvent::Bind(material.texture));
+            emit!(SpriteBatchEvent::Bind(material.texture));
             if !reuse {
-                emit(SpriteBatchEvent::Apply(material));
+                emit!(SpriteBatchEvent::Apply(material));
             }
             previous = Some(material);
             while first_vertex < end {
                 let count = (end - first_vertex).min(4 * MAX_DRAW_QUADS);
                 if indexed {
-                    emit(SpriteBatchEvent::DrawIndexed {
+                    emit!(SpriteBatchEvent::DrawIndexed {
                         first_vertex,
                         index_count: count / 4 * 6,
                     });
@@ -461,15 +490,15 @@ impl SpriteBatches {
                     for &[a, b, c, d] in quads {
                         batch.triangles.extend([a, b, c, a, c, d]);
                     }
-                    emit(SpriteBatchEvent::DrawTriangles(&batch.triangles));
+                    emit!(SpriteBatchEvent::DrawTriangles(&batch.triangles));
                 }
                 first_vertex += count;
             }
         }
         if let Some(prev) = previous {
-            emit(SpriteBatchEvent::Reset(prev));
+            emit!(SpriteBatchEvent::Reset(prev));
         }
-        emit(SpriteBatchEvent::End);
+        emit!(SpriteBatchEvent::End);
         batch.runs.clear();
         batch.vertices.clear();
         batch.triangles.clear();
