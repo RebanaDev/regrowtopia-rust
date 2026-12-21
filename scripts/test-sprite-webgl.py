@@ -18,7 +18,8 @@ with sync_playwright() as playwright:
         page.goto(sys.argv[1])
         page.wait_for_load_state("networkidle")
         result = page.evaluate('''async () => {
-            const { createSpriteWebGL, createLegacySpriteMaterialHooks } = await import('/web/sprite-webgl.mjs');
+            const { createSpriteWebGL, createLegacySpriteMaterialHooks, createLegacySpritePass } =
+                await import('/web/sprite-webgl.mjs');
             const path = '/target/sprite-webgl/wasm32-unknown-unknown/release/regrowtopia_rust.wasm';
             const response = await fetch(path);
             if (!response.ok) throw new Error(`WASM tidak ditemukan: ${response.status}`);
@@ -69,6 +70,109 @@ with sync_playwright() as playwright:
                     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
                     return texture;
                 });
+
+                if (kind === 'pass') {
+                    const pass = createLegacySpritePass(gl);
+                    const adapter = await createSpriteWebGL(gl, module, createLegacySpriteMaterialHooks(gl, {
+                        pass, textureState: () => ({ webglTexture: textures[0] }),
+                    }));
+                    const framebuffer = gl.createFramebuffer();
+                    const previous = gl.createFramebuffer();
+                    const texture = gl.createTexture();
+                    const incomplete = gl.createTexture();
+                    const target = { framebuffer, texture, width: w, height: h };
+                    const mask = () => gl.getParameter(gl.COLOR_WRITEMASK);
+                    const box = pname => [...gl.getParameter(pname)];
+                    const factors = () => [gl.BLEND_SRC_RGB, gl.BLEND_DST_RGB, gl.BLEND_SRC_ALPHA,
+                        gl.BLEND_DST_ALPHA].map(pname => gl.getParameter(pname));
+                    const snapshot = () => [box(gl.VIEWPORT), box(gl.SCISSOR_BOX), box(gl.COLOR_CLEAR_VALUE),
+                        mask(), gl.getParameter(gl.DEPTH_WRITEMASK), gl.isEnabled(gl.DEPTH_TEST),
+                        gl.isEnabled(gl.SCISSOR_TEST), gl.isEnabled(gl.BLEND), factors()];
+                    const pixel = (x, y, expected) => {
+                        const rgba = new Uint8Array(4);
+                        gl.readPixels(x, h - 1 - y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+                        equal([...rgba], expected, `pass: piksel (${x}, ${y}) = ${rgba}, bukan ${expected}`);
+                    };
+                    const sprite = (x, y, blendMode = 0, color = 0xffffffff) => {
+                        check(adapter.submit(7, 1, { x, y, scaleX: 2, scaleY: 2, cellWidth: 1, cellHeight: 1,
+                            row: 1, imageWidth: 2, imageHeight: 2, textureId: 1, blendMode, color }), 'pass: submit');
+                        adapter.flush(7);
+                    };
+                    try {
+                        gl.bindTexture(gl.TEXTURE_2D, textures[0]);
+                        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+                            new Uint8Array(16).fill(255));
+                        gl.bindTexture(gl.TEXTURE_2D, texture);
+                        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+                            new Uint8Array(Array(w * h).fill([10, 20, 30, 64]).flat()));
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+                        gl.bindFramebuffer(gl.FRAMEBUFFER, previous);
+                        gl.viewport(3, 4, w, h);
+                        gl.scissor(7, 6, 8, 7);
+                        gl.colorMask(false, true, false, true);
+                        gl.clearColor(0.25, 0.5, 0.75, 1);
+                        gl.enable(gl.DEPTH_TEST);
+                        gl.enable(gl.SCISSOR_TEST);
+                        gl.enable(gl.BLEND);
+                        gl.blendFuncSeparate(gl.ONE, gl.ZERO, gl.ZERO, gl.ONE);
+                        const before = snapshot();
+                        const restored = () => {
+                            check(gl.getParameter(gl.FRAMEBUFFER_BINDING) === previous, 'pass: FBO sebelumnya');
+                            equal(snapshot(), before, 'pass: state dipulihkan');
+                            equal(pass.renderState(), {passActive: 0, passFlags: 0, compatMode: 0}, 'pass: byte state akhir');
+                        };
+                        check(!pass.begin({ ...target, width: 0 }), 'pass: ukuran tidak valid');
+                        gl.bindTexture(gl.TEXTURE_2D, incomplete);
+                        check(!pass.begin({ ...target, texture: incomplete }), 'pass: attachment tidak lengkap');
+                        check(gl.getError() === gl.NO_ERROR, 'pass: status tidak lengkap bukan galat GL');
+                        check(!pass.end(), 'pass: tidak aktif setelah gagal');
+                        restored();
+                        check(pass.beginAlpha(target, () => {
+                            check(gl.getParameter(gl.FRAMEBUFFER_BINDING) === framebuffer, 'alpha: FBO tujuan');
+                            check(!gl.isEnabled(gl.SCISSOR_TEST) && !gl.isEnabled(gl.DEPTH_TEST) &&
+                                !gl.getParameter(gl.DEPTH_WRITEMASK), 'alpha: depth/scissor dinonaktifkan');
+                            equal(mask(), [true, true, true, false], 'alpha: mask saat menggambar capture');
+                            equal(box(gl.VIEWPORT), [0, 0, w, h], 'alpha: viewport');
+                            pixel(0, 0, [10, 20, 30, 0]);
+                            sprite(0, 0);
+                            pixel(0, 0, [255, 255, 255, 0]);
+                        }), 'alpha: mulai');
+                        check(!pass.begin(target), 'pass: tidak boleh bersarang');
+                        equal(mask(), [true, true, true, true], 'alpha: mask sesudah capture');
+                        check(gl.isEnabled(gl.SCISSOR_TEST), 'alpha: scissor kembali aktif');
+                        equal(box(gl.SCISSOR_BOX), [4, 2, 8, 7], 'alpha: scissor relatif ke viewport asal');
+                        sprite(0, 4, 1, 0x78502880);
+                        sprite(4, 4, 1, 0x78502880);
+                        pixel(0, 4, [10, 20, 30, 0]);
+                        pixel(4, 4, [30, 60, 90, 0]);
+                        check(pass.end(), 'alpha: akhir');
+                        restored();
+                        // Pass normal memakai attachment yang sama; flag alpha tidak boleh bocor.
+                        check(pass.begin({ ...target, reuseAttachment: true }), 'normal: reuse');
+                        gl.disable(gl.SCISSOR_TEST);
+                        sprite(4, 4, 1, 0x78502880);
+                        pixel(4, 4, [50, 100, 150, 128]);
+                        check(pass.end(), 'normal: akhir');
+                        restored();
+                        const failure = new Error('capture gagal');
+                        let thrown;
+                        try {
+                            pass.beginAlpha({ ...target, reuseAttachment: true }, () => { throw failure; });
+                        } catch (error) {
+                            thrown = error;
+                        }
+                        check(thrown === failure && !pass.end(), 'alpha: callback gagal dan pass ditutup');
+                        restored();
+                        check(gl.getError() === gl.NO_ERROR, 'pass: galat WebGL');
+                    } finally {
+                        adapter.dispose();
+                        [texture, incomplete, ...textures].forEach(t => gl.deleteTexture(t));
+                        gl.deleteFramebuffer(framebuffer);
+                        gl.deleteFramebuffer(previous);
+                        gl.deleteProgram(program);
+                    }
+                    return;
+                }
 
                 if (kind === 'legacy') {
                     const tint = 0xf0a05080, white = 0xffffffff;
@@ -255,7 +359,8 @@ with sync_playwright() as playwright:
             await render('legacy', { passActive: 1, passFlags: 129 });
             await render('legacy', { passActive: 1, passFlags: 129, compatMode: 2 });
             await render('legacy', { passActive: 129, passFlags: 129 });
-            return 'Lulus: 3 jalur × 2 frame × 240 piksel RGBA identik per frame; 5 state pass × 8 draw legacy (mode 0–4)';
+            await render('pass');
+            return 'Lulus: 3 jalur × 2 frame × 240 piksel RGBA; 5 state × 8 draw legacy; piksel/state pass alpha dan normal';
         }''')
         print(result)
     finally:

@@ -1,3 +1,112 @@
+function legacyBlend(gl, src, dst, state) {
+    if (state?.compatMode === 2 && dst === gl.ONE) dst = gl.ONE_MINUS_SRC_ALPHA;
+    if (state?.passActive !== 1) {
+        gl.blendFunc(src, dst);
+    } else if (src === gl.SRC_ALPHA && dst === gl.ONE && (state.passFlags & 1) !== 0) {
+        gl.blendFuncSeparate(src, dst, gl.ZERO, gl.ONE);
+    } else {
+        gl.blendFuncSeparate(src, dst, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    }
+}
+
+/**
+ * Kendali pass opt-in per konteks; teruskan sebagai `pass` ke kait material.
+ * Pemanggil menyiapkan framebuffer, tekstur RGBA level 0, ukuran, program, dan
+ * capture sumber. Jangan ubah attachment selama pass. `reuseAttachment` hanya
+ * untuk framebuffer yang sudah lengkap dengan attachment dan ukuran yang sama.
+ * `begin` tidak membersihkan target. Untuk `beginAlpha`, siapkan capture sebelum
+ * memanggilnya; callback sinkron hanya menggambar ke target aktif tanpa mengubah
+ * binding framebuffer, color mask, scissor, atau siklus pass. Tutup pass yang
+ * berhasil dengan `end()` (misalnya di `finally`). `compatMode` mengembalikan
+ * mode kompatibilitas hidup dan tidak boleh melempar.
+ * Tidak mencakup alokasi/resize, capture 3173, shader 1416, matriks fixed-function,
+ * cache kompatibilitas, atau setup konteks/platform. Buang kendali bila konteks hilang.
+ */
+export function createLegacySpritePass(gl, { compatMode = () => 0 } = {}) {
+    // WebGL 2: jangan ikut mengubah binding framebuffer baca.
+    const target = gl.DRAW_FRAMEBUFFER ?? gl.FRAMEBUFFER;
+    let saved;
+    let passFlags = 0;
+    const renderState = () => ({ passActive: saved ? 1 : 0, passFlags, compatMode: compatMode() });
+    const mask = (r, g, b, a) => gl.colorMask(r, g, b, a);
+    const enable = (cap, value) => value ? gl.enable(cap) : gl.disable(cap);
+    function begin({ framebuffer, texture, width, height, reuseAttachment = false }) {
+        if (saved || !framebuffer || !texture || !Number.isInteger(width) || !Number.isInteger(height) ||
+            width <= 0 || height <= 0 || width > 0x7fffffff || height > 0x7fffffff) return false;
+        // WAT 1417: kegagalan kelengkapan hanya memulihkan binding framebuffer.
+        const previous = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+        gl.bindFramebuffer(target, framebuffer);
+        if (!reuseAttachment) {
+            gl.framebufferTexture2D(target, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+            if (gl.checkFramebufferStatus(target) !== gl.FRAMEBUFFER_COMPLETE) {
+                gl.bindFramebuffer(target, previous);
+                return false;
+            }
+        }
+        saved = {
+            framebuffer: previous,
+            viewport: gl.getParameter(gl.VIEWPORT),
+            scissor: gl.getParameter(gl.SCISSOR_BOX),
+            factors: [gl.BLEND_SRC_RGB, gl.BLEND_DST_RGB, gl.BLEND_SRC_ALPHA, gl.BLEND_DST_ALPHA]
+                .map(pname => gl.getParameter(pname)),
+            clearColor: gl.getParameter(gl.COLOR_CLEAR_VALUE),
+            depthWrite: gl.getParameter(gl.DEPTH_WRITEMASK),
+            colorMask: gl.getParameter(gl.COLOR_WRITEMASK),
+            depthTest: gl.isEnabled(gl.DEPTH_TEST),
+            scissorTest: gl.isEnabled(gl.SCISSOR_TEST),
+            blend: gl.isEnabled(gl.BLEND),
+        };
+        gl.viewport(0, 0, width, height);
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(false);
+        mask(true, true, true, true);
+        gl.clearColor(0, 0, 0, 0);
+        legacyBlend(gl, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, renderState());
+        return true;
+    }
+    function end() {
+        if (!saved) return false;
+        // WAT 1705: faktor lama dipulihkan langsung, bukan melalui WAT 745.
+        gl.bindFramebuffer(target, saved.framebuffer);
+        gl.viewport(...saved.viewport);
+        gl.clearColor(...saved.clearColor);
+        mask(...saved.colorMask);
+        gl.depthMask(saved.depthWrite);
+        enable(gl.DEPTH_TEST, saved.depthTest);
+        enable(gl.SCISSOR_TEST, saved.scissorTest);
+        gl.scissor(...saved.scissor);
+        enable(gl.BLEND, saved.blend);
+        gl.blendFuncSeparate(...saved.factors);
+        passFlags = 0;
+        saved = undefined;
+        return true;
+    }
+    function beginAlpha(target, drawCapture) {
+        // WAT 5937: callback sinkron menggambar capture terpisah, bukan tekstur
+        // yang sedang menjadi attachment. Jika callback gagal, pass ditutup.
+        if (!begin(target)) return false;
+        passFlags = 1;
+        gl.disable(gl.SCISSOR_TEST);
+        mask(false, false, false, true);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        mask(true, true, true, false);
+        try {
+            drawCapture();
+        } catch (error) {
+            end();
+            throw error;
+        }
+        mask(true, true, true, true);
+        if (saved.scissorTest) {
+            gl.enable(gl.SCISSOR_TEST);
+            const [x, y, w, h] = saved.scissor;
+            gl.scissor(x - saved.viewport[0], y - saved.viewport[1], w, h);
+        }
+        return true;
+    }
+    return { begin, beginAlpha, end, renderState };
+}
+
 /**
  * Buat kait opt-in untuk createSpriteWebGL(gl, source, hooks). textureState(handle)
  * memberi metadata hidup untuk reuse dan boleh menyertakan webglTexture. Nilai
@@ -10,24 +119,14 @@
  * (422761) harus tepat 1 untuk alpha terpisah; bit 0 dari passFlags (422763)
  * hanya mengkhususkan pasangan aditif. compatMode (+12816) == 2 mengganti
  * tujuan ONE dengan ONE_MINUS_SRC_ALPHA sebelum pemilihan cabang.
- * Siklus pass (WAT 1417/5937/1705) tetap milik pemanggil, bukan hook batch.
- * Tanpa state ini, jalur lama tetap berlaku.
- * State lama pemanggil tidak dipulihkan; callback harus sinkron dan tidak melempar.
+ * `pass` dari createLegacySpritePass pada konteks yang sama mengambil prioritas
+ * atas renderState; pemanggil membuka/menutup pass di luar hook batch. Tanpa
+ * keduanya, jalur lama tetap berlaku. Hook batch tidak memulihkan state GL.
  */
-export function createLegacySpriteMaterialHooks(gl, { textureState, setColorFixed, renderState } = {}) {
+export function createLegacySpriteMaterialHooks(gl, { textureState, setColorFixed, renderState, pass } = {}) {
     const factors = [undefined, [gl.SRC_ALPHA, gl.ONE], [gl.ONE, gl.ONE_MINUS_SRC_ALPHA],
         [gl.DST_COLOR, gl.ZERO], [gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA]];
-    function blend(src, dst) {
-        const state = renderState?.();
-        if (state?.compatMode === 2 && dst === gl.ONE) dst = gl.ONE_MINUS_SRC_ALPHA;
-        if (state?.passActive !== 1) {
-            gl.blendFunc(src, dst);
-        } else if (src === gl.SRC_ALPHA && dst === gl.ONE && (state.passFlags & 1) !== 0) {
-            gl.blendFuncSeparate(src, dst, gl.ZERO, gl.ONE);
-        } else {
-            gl.blendFuncSeparate(src, dst, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        }
-    }
+    const blend = (src, dst) => legacyBlend(gl, src, dst, pass ? pass.renderState() : renderState?.());
     const white = () => setColorFixed?.(65536, 65536, 65536, 65536);
     const needsBlend = (texture, mode, color) => mode !== 0 || color !== 0xffffffff ||
         (textureState?.(texture)?.flags & 1) !== 0;

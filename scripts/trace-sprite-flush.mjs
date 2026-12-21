@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createLegacySpriteMaterialHooks } from "../web/sprite-webgl.mjs";
+import { createLegacySpriteMaterialHooks, createLegacySpritePass } from "../web/sprite-webgl.mjs";
 
 const wat = readFileSync(process.argv[2], "utf8");
 function functionBody(id) {
@@ -26,9 +26,24 @@ const hooks = {
 const unused = { 0: [0, 1], 2: [3], 4: [1], 5: [4], 6: [2], 8: [1, 1], 12: [6],
   359: [1], 361: [1, 1], 363: [0, 1], 365: [1], 367: [1], 368: [1], 375: [1, 1],
   376: [1], 379: [1, 1], 383: [1], 408: [1], 416: [1, 1], 609: [1], 696: [1], 3162: [0] };
-const helperIds = [4860, 1700, 3167, 3174, 3169, 845, 745];
+// Jalankan badan pass asli dengan konteks yang sudah siap. Operasi cache,
+// matriks, alokasi tekstur dan draw shader berada di batas stub.
+Object.assign(hooks, {
+  24: ["getInt", 2], 58: ["isEnabled", 1, 1], 149: ["getBool", 2], 181: ["getFloat", 2],
+  90: ["framebuffer", 2], 128: ["attachment", 5], 153: ["status", 1, 1],
+  150: ["allocFramebuffer", 2], 96: ["viewport", 4], 78: ["scissor", 4],
+  54: ["disable", 1], 59: ["enable", 1], 98: ["depthMask", 1], 88: ["colorMask", 4],
+  116: ["clearColor", "f32 f32 f32 f32"], 100: ["clear", 1],
+  1703: ["matrixQuery", 2], 958: ["matrixMode", 1], 744: ["matrixPop", 0],
+  1138: ["matrixPush", 0], 1139: ["matrixIdentity", 0], 3166: ["projection", "f64 f64"],
+  1255: ["invalidateCache", 0], 1704: ["prepareCapture", 0, 1],
+  85: ["allocTexture", 2], 36: ["bindTexture", 2], 39: ["textureParam", 3],
+  84: ["textureImage", 9], 68: ["copyCapture", 8], 70: ["glError", 0, 1],
+  1416: ["drawCapture", "i32 i32 f32 f32 i32 i32 i32 i32 i32 i32 i32"],
+});
+const helperIds = [4860, 1700, 3167, 3174, 3169, 845, 745, 1417, 5937, 1705, 3173];
 const signature = (params, result) =>
-  `${params ? ` (param ${Array(params).fill("i32").join(" ")})` : ""}${result ? " (result i32)" : ""}`;
+  `${params ? ` (param ${typeof params === "string" ? params : Array(params).fill("i32").join(" ")})` : ""}${result ? " (result i32)" : ""}`;
 const translate = (body) => body.replace(/\bcall (\d+)\b/g, (_, callee) => {
   assert.ok(hooks[callee] || unused[callee] || helperIds.includes(Number(callee)), `unhandled WAT dependency: ${callee}`);
   return `call $f${callee}`;
@@ -101,6 +116,7 @@ const { instance: { exports: wasm } } = await WebAssembly.instantiate(binary, { 
   blendSeparate: (...args) => materialCalls.push(["faktorTerpisah", ...args]),
   context: (handle) => { assert.equal(handle, batch); return context; },
   begin: (blend) => {
+    if (blend === 3089) { actualWat.push(["enable", blend]); return; }
     assert.equal(blend, 3042);
     if (materialCalls) { materialCalls.push(["aktif", blend]); return; }
     assert.equal(view.getUint8(context + 40), 1);
@@ -157,6 +173,7 @@ const { instance: { exports: wasm } } = await WebAssembly.instantiate(binary, { 
     record("arrays", mode, first, count, ...vertexAttributes, bytes(staged, count * stride));
   },
   end: (blend) => {
+    if (blend === 3089) { actualWat.push(["disable", blend]); return; }
     assert.equal(blend, 3042);
     if (materialCalls) { materialCalls.push(["nonaktif", blend]); return; }
     close.push(blend);
@@ -179,6 +196,23 @@ const { instance: { exports: wasm } } = await WebAssembly.instantiate(binary, { 
     record("buffer", target, handle);
   },
   glBufferData: (target, size, pointer, usage) => record("upload", target, usage, bytes(pointer, size)),
+  ...Object.fromEntries([
+    "framebuffer", "attachment", "viewport", "scissor", "disable", "enable",
+    "depthMask", "colorMask", "clearColor", "clear",
+  ].map(op => [op, (...args) => actualWat.push([op, ...args])])),
+  getInt: (pname, ptr) => [].concat(passValues[pname]).forEach((v, i) => put(ptr + 4 * i, v)),
+  getBool: (pname, ptr) => [].concat(passValues[pname]).forEach((v, i) => view.setUint8(ptr + i, v)),
+  getFloat: (pname, ptr) => passValues[pname].forEach((v, i) => view.setFloat32(ptr + 4 * i, v, true)),
+  isEnabled: pname => passValues[pname],
+  status: target => { actualWat.push(["status", target]); return passStatus; },
+  allocFramebuffer: () => assert.fail("Fixture harus menyediakan framebuffer"),
+  allocTexture: () => assert.fail("Fixture harus menyediakan tekstur"),
+  matrixQuery: () => {}, matrixMode: () => {}, matrixPop: () => {}, matrixPush: () => {},
+  matrixIdentity: () => {}, projection: () => {}, invalidateCache: () => {},
+  prepareCapture: () => 1, bindTexture: () => {}, copyCapture: () => {}, glError: () => 0,
+  textureParam: () => assert.fail("Fixture harus menyiapkan ukuran tekstur"),
+  textureImage: () => assert.fail("Fixture harus menyiapkan ukuran tekstur"),
+  drawCapture: () => actualWat.push(["drawCapture", view.getUint8(422761), view.getUint8(422763)]),
 } });
 view = new DataView(wasm.memory.buffer);
 // Pakai kompatibilitas yang sudah diinisialisasi; WAT 745 berjalan hingga impor 253/79.
@@ -227,6 +261,61 @@ for (const passActive of [0, 1, 2, 129]) {
       compareMaterial(passActive, passFlags, compatMode, legacy);
     }
   }
+}
+const passEnums = {
+  FRAMEBUFFER: 36160, FRAMEBUFFER_BINDING: 36006, COLOR_ATTACHMENT0: 36064, TEXTURE_2D: 3553,
+  FRAMEBUFFER_COMPLETE: 36053, VIEWPORT: 2978, SCISSOR_BOX: 3088, BLEND_SRC_RGB: 32969,
+  BLEND_DST_RGB: 32968, BLEND_SRC_ALPHA: 32971, BLEND_DST_ALPHA: 32970, COLOR_CLEAR_VALUE: 3106,
+  DEPTH_WRITEMASK: 2930, COLOR_WRITEMASK: 3107, DEPTH_TEST: 2929, SCISSOR_TEST: 3089,
+  COLOR_BUFFER_BIT: 16384,
+};
+let actualWat, passValues, passStatus;
+const passGl = {
+  ...gl, ...passEnums,
+  getParameter: pname => passValues[pname], isEnabled: pname => passValues[pname],
+  checkFramebufferStatus: target => { actual.push(["status", target]); return passStatus; },
+  ...Object.fromEntries(Object.entries({ bindFramebuffer: "framebuffer", framebufferTexture2D: "attachment",
+    viewport: "viewport", scissor: "scissor", disable: "disable", enable: "enable", depthMask: "depthMask",
+    colorMask: "colorMask", clearColor: "clearColor", clear: "clear" }).map(([method, op]) =>
+    [method, (...args) => actual.push([op, ...args.map(a => typeof a === "boolean" ? Number(a) : a)])])),
+};
+for (const [kind, scissor, reuse] of [
+  ["normal", 0, false], ["normal", 1, true], ["alpha", 0, false], ["alpha", 1, true],
+  ["incomplete", 1, false], ["invalid", 1, false],
+]) {
+  passValues = { 36006: 19, 2978: [3, 5, 16, 12], 3088: [7, 4, 9, 6], 32969: 1, 32968: 0,
+    32971: 0, 32970: 1, 3106: [0.25, 0.5, 0.75, 1], 2930: scissor, 3107: [1, 0, 1, 0],
+    2929: scissor, 3089: scissor, 3042: scissor, 32873: 17 };
+  passStatus = kind === "incomplete" ? 36054 : 36053;
+  const width = 16, height = kind === "invalid" ? 0 : 12;
+  for (const [ptr, value] of [[422548, 23], [422544, 29], [422528, 31], [422628, width],
+    [422632, height], [422652, width], [422656, height], [compat + 12300, 5888], [compat + 12816, 0]]) put(ptr, value);
+  view.setUint8(422662, Number(reuse));
+  view.setUint8(422761, 0);
+  view.setUint8(422763, 0);
+  actualWat = [];
+  // Samakan nama peristiwa blend dengan trace yang sudah dipakai oleh uji material.
+  materialCalls = actualWat;
+  const original = kind === "alpha" ? wasm.f5937() : wasm.f1417(29, 422548, width, height, 0, Number(reuse));
+  actual = [];
+  const pass = createLegacySpritePass(passGl);
+  const target = { framebuffer: 23, texture: 29, width, height, reuseAttachment: reuse };
+  const begin = kind === "alpha" ? pass.beginAlpha(target, () => {
+    const { passActive, passFlags } = pass.renderState();
+    actual.push(["drawCapture", passActive, passFlags]);
+  }) : pass.begin(target);
+  assert.equal(Number(begin), original, kind);
+  if (begin) {
+    assert.equal(wasm.f1417(29, 422548, width, height, 0, Number(reuse)), 0, kind);
+    assert.equal(pass.begin(target), false, `${kind}: masuk ulang`);
+  }
+  assert.deepEqual([pass.renderState().passActive, pass.renderState().passFlags],
+    [view.getUint8(422761), view.getUint8(422763)], kind);
+  wasm.f1705();
+  assert.equal(pass.end(), begin, kind);
+  assert.equal(pass.end(), false, kind);
+  assert.deepEqual(pass.renderState(), { passActive: 0, passFlags: 0, compatMode: 0 }, kind);
+  assert.deepEqual(actual, actualWat, `${kind}/scissor ${scissor}/reuse ${reuse}: urutan transisi GL`);
 }
 materialCalls = undefined;
 view.setUint8(422761, 0);
