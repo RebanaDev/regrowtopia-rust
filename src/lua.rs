@@ -158,6 +158,10 @@ pub trait LuaHost: std::fmt::Debug {
     }
     /// Panggil input (kind, x, y).
     fn on_input(&self, kind: InputType, x: f64, y: f64) -> bool;
+    /// Status tombol papan ketik (kode tombol).
+    fn is_key_down(&self, _code: i64) -> bool {
+        false
+    }
     /// Ambil layar.
     fn get_screen(&self) -> Screen;
     /// Ambil pengaturan.
@@ -207,6 +211,33 @@ pub trait LuaHost: std::fmt::Debug {
     /// Render: Text.
     #[allow(clippy::too_many_arguments)]
     fn render_text(&self, _x: f64, _y: f64, _text: &str, _r: f64, _g: f64, _b: f64, _a: f64) {}
+    /// Render: Rect.
+    #[allow(clippy::too_many_arguments)]
+    fn render_rect(
+        &self,
+        _x: f64,
+        _y: f64,
+        _width: f64,
+        _height: f64,
+        _r: f64,
+        _g: f64,
+        _b: f64,
+        _a: f64,
+        _filled: bool,
+        _thickness: f64,
+    ) {
+    }
+    /// Render: Image.
+    fn render_image(&self, _x: f64, _y: f64, _width: f64, _height: f64, _texture: &str) {}
+    /// Render: Submit(kumpulan bentuk, layer, sample time, generation).
+    fn render_submit(
+        &self,
+        _shapes: &rlua::Table,
+        _layer: Option<&str>,
+        _sample_time_ms: Option<f64>,
+        _view_generation: Option<i64>,
+    ) {
+    }
     /// Render: Present.
     fn render_present(&self) {}
     /// Render: Clear.
@@ -453,6 +484,18 @@ impl LuaSandbox {
         )?;
         globals.set("Input", input_table)?;
 
+        // Input.IsKeyDown(code) membaca status tombol dari host.
+        let host_key = Rc::clone(&host);
+        let input_table: rlua::Table = globals.get("Input")?;
+        input_table.set(
+            "IsKeyDown",
+            lua.create_function(move |_, code: i64| {
+                let h = host_key.borrow();
+                Ok(h.is_key_down(code))
+            })?,
+        )?;
+        globals.set("Input", input_table)?;
+
         // ===== Render API =====
         let render_table = lua.create_table()?;
         let host_r1 = Rc::clone(&host);
@@ -518,18 +561,68 @@ impl LuaSandbox {
         )?;
         let host_r5 = Rc::clone(&host);
         render_table.set(
+            "Rect",
+            lua.create_function(move |_, props: rlua::Table| {
+                let h = host_r5.borrow();
+                let x: f64 = props.get("x")?;
+                let y: f64 = props.get("y")?;
+                let width: f64 = props.get("width")?;
+                let height: f64 = props.get("height")?;
+                let r: f64 = props.get("r")?;
+                let g: f64 = props.get("g")?;
+                let b: f64 = props.get("b")?;
+                let a: f64 = props.get("a")?;
+                let filled: bool = props.get("filled").unwrap_or(false);
+                let thickness: f64 = props.get("thickness").unwrap_or(1.0);
+                h.render_rect(x, y, width, height, r, g, b, a, filled, thickness);
+                Ok(())
+            })?,
+        )?;
+        let host_r7 = Rc::clone(&host);
+        render_table.set(
+            "Image",
+            lua.create_function(move |_, props: rlua::Table| {
+                let h = host_r7.borrow();
+                let x: f64 = props.get("x")?;
+                let y: f64 = props.get("y")?;
+                let width: f64 = props.get("width")?;
+                let height: f64 = props.get("height")?;
+                let texture: String = props.get("texture")?;
+                h.render_image(x, y, width, height, &texture);
+                Ok(())
+            })?,
+        )?;
+        let host_r8 = Rc::clone(&host);
+        render_table.set(
+            "Submit",
+            lua.create_function(
+                move |_,
+                      (shapes, layer, sample, generation): (
+                    rlua::Table,
+                    Option<String>,
+                    Option<f64>,
+                    Option<i64>,
+                )| {
+                    let h = host_r8.borrow();
+                    h.render_submit(&shapes, layer.as_deref(), sample, generation);
+                    Ok(())
+                },
+            )?,
+        )?;
+        let host_r9 = Rc::clone(&host);
+        render_table.set(
             "Present",
             lua.create_function(move |_, ()| {
-                let h = host_r5.borrow();
+                let h = host_r9.borrow();
                 h.render_present();
                 Ok(())
             })?,
         )?;
-        let host_r6 = Rc::clone(&host);
+        let host_r10 = Rc::clone(&host);
         render_table.set(
             "Clear",
             lua.create_function(move |_, ()| {
-                let h = host_r6.borrow();
+                let h = host_r10.borrow();
                 h.render_clear();
                 Ok(())
             })?,
@@ -598,6 +691,28 @@ impl LuaSandbox {
                 Ok(())
             })?,
         )?;
+        // Elemen tambahan yang tersedia di runtime asli: semuanya disimpan ke
+        // `__ui_elements`; tab mengembalikan true agar blok `if` skrip berjalan.
+        for kind in [
+            "BeginTabBar",
+            "BeginTabItem",
+            "EndTabItem",
+            "EndTabBar",
+            "Combo",
+            "Input",
+            "Progress",
+        ] {
+            ui_table.set(
+                kind,
+                lua.create_function(move |ctx, (id, props): (String, Option<rlua::Table>)| {
+                    let globals = ctx.globals();
+                    let elements: rlua::Table = globals.get("__ui_elements")?;
+                    let props = props.unwrap_or(ctx.create_table()?);
+                    elements.set(id.clone(), props)?;
+                    Ok(true)
+                })?,
+            )?;
+        }
         let host_u6 = Rc::clone(&host);
         ui_table.set(
             "Get",
@@ -618,7 +733,40 @@ impl LuaSandbox {
                 let _ = h;
                 let globals = ctx.globals();
                 let elements: rlua::Table = globals.get("__ui_elements")?;
-                elements.set(_id, props)?;
+                // Gabungkan properti agar state elemen lain (mis. checkbox) tetap ada.
+                let target: rlua::Table =
+                    match elements.get::<_, Option<rlua::Table>>(_id.clone())? {
+                        Some(t) => t,
+                        None => {
+                            let t = ctx.create_table()?;
+                            elements.set(_id, t.clone())?;
+                            t
+                        }
+                    };
+                for pair in props.pairs::<Value, Value>() {
+                    let (k, v) = pair?;
+                    target.set(k, v)?;
+                }
+                Ok(())
+            })?,
+        )?;
+        let host_u8 = Rc::clone(&host);
+        ui_table.set(
+            "Remove",
+            lua.create_function(move |ctx, id: String| {
+                let h = host_u8.borrow();
+                let _ = h;
+                let globals = ctx.globals();
+                let elements: rlua::Table = globals.get("__ui_elements")?;
+                elements.set(id, Value::Nil)?;
+                Ok(true)
+            })?,
+        )?;
+        ui_table.set(
+            "Clear",
+            lua.create_function(move |ctx, ()| {
+                let globals = ctx.globals();
+                globals.set("__ui_elements", ctx.create_table()?)?;
                 Ok(())
             })?,
         )?;
@@ -1031,6 +1179,28 @@ impl LuaSandbox {
                 let h = host_s6.borrow();
                 Ok(h.now_ms())
             })?,
+        )?;
+        // Script.Emit(event, ...) memanggil hook event dari dalam skrip.
+        script_table.set(
+            "Emit",
+            lua.create_function(move |ctx, (event, args): (String, rlua::Variadic<Value>)| {
+                let globals = ctx.globals();
+                let hooks: rlua::Table = globals.get("__hooks")?;
+                if let Ok(Some(event_table)) = hooks.get::<_, Option<rlua::Table>>(event) {
+                    for pair in event_table.pairs::<String, Function>() {
+                        let (_name, callback) = pair?;
+                        let values: Vec<Value> = args.iter().cloned().collect();
+                        callback.call::<_, ()>(rlua::MultiValue::from_vec(values))?;
+                    }
+                }
+                Ok(())
+            })?,
+        )?;
+        // Script.GetID() mengembalikan nama skrip sebagai ID.
+        let script_id = config.name.clone();
+        script_table.set(
+            "GetID",
+            lua.create_function(move |_, ()| Ok(script_id.clone()))?,
         )?;
         globals.set("Script", script_table)?;
 
@@ -1464,5 +1634,38 @@ mod tests {
         assert!(handled, "nilai balik true harus diteruskan");
         let received: String = sandbox.lua.globals().get("received").unwrap();
         assert_eq!(received, "btn:click:1.0");
+    }
+
+    #[test]
+    fn script_emit_memanggil_hook() {
+        let host: Rc<RefCell<dyn LuaHost>> = Rc::new(RefCell::new(TestHost));
+        let config = LuaSandboxConfig {
+            name: "emit".into(),
+            source: r#"
+                hits = 0
+                Script.On("MyEvent", "watch", function(v) hits = hits + 1 end)
+                Script.Emit("MyEvent", "hello")
+            "#
+            .into(),
+            start_time_ms: 0.0,
+        };
+        let mut sandbox = LuaSandbox::new(config, host).unwrap();
+        sandbox.load_script().unwrap();
+        let hits: i64 = sandbox.lua.globals().get("hits").unwrap();
+        assert_eq!(hits, 1);
+    }
+
+    #[test]
+    fn script_get_id_mengembalikan_nama() {
+        let host: Rc<RefCell<dyn LuaHost>> = Rc::new(RefCell::new(TestHost));
+        let config = LuaSandboxConfig {
+            name: "my-script".into(),
+            source: "id = Script.GetID()".into(),
+            start_time_ms: 0.0,
+        };
+        let mut sandbox = LuaSandbox::new(config, host).unwrap();
+        sandbox.load_script().unwrap();
+        let id: String = sandbox.lua.globals().get("id").unwrap();
+        assert_eq!(id, "my-script");
     }
 }
