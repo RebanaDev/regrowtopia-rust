@@ -26,8 +26,8 @@ const hooks = {
 const unused = { 0: [0, 1], 2: [3], 4: [1], 5: [4], 6: [2], 8: [1, 1], 12: [6],
   359: [1], 361: [1, 1], 363: [0, 1], 365: [1], 367: [1], 368: [1], 375: [1, 1],
   376: [1], 379: [1, 1], 383: [1], 408: [1], 416: [1, 1], 609: [1], 696: [1], 3162: [0] };
-// Jalankan badan pass asli dengan konteks yang sudah siap. Operasi cache,
-// matriks, alokasi tekstur dan draw shader berada di batas stub.
+// Jalankan badan pass asli dengan konteks siap. Stub hanya mencatat operasi
+// GL; cache, matriks, setup shader 1704, dan draw 1416 tidak diemulasi.
 Object.assign(hooks, {
   24: ["getInt", 2], 58: ["isEnabled", 1, 1], 149: ["getBool", 2], 181: ["getFloat", 2],
   90: ["framebuffer", 2], 128: ["attachment", 5], 153: ["status", 1, 1],
@@ -205,13 +205,17 @@ const { instance: { exports: wasm } } = await WebAssembly.instantiate(binary, { 
   getFloat: (pname, ptr) => passValues[pname].forEach((v, i) => view.setFloat32(ptr + 4 * i, v, true)),
   isEnabled: pname => passValues[pname],
   status: target => { actualWat.push(["status", target]); return passStatus; },
-  allocFramebuffer: () => assert.fail("Fixture harus menyediakan framebuffer"),
-  allocTexture: () => assert.fail("Fixture harus menyediakan tekstur"),
+  allocFramebuffer: (count, ptr) => allocPassObject(count, ptr, "framebuffer", 23),
+  allocTexture: (count, ptr) => {
+    assert.ok([422528, 422544].includes(ptr));
+    allocPassObject(count, ptr, "texture", ptr === 422528 ? 31 : 29);
+  },
   matrixQuery: () => {}, matrixMode: () => {}, matrixPop: () => {}, matrixPush: () => {},
   matrixIdentity: () => {}, projection: () => {}, invalidateCache: () => {},
-  prepareCapture: () => 1, bindTexture: () => {}, copyCapture: () => {}, glError: () => 0,
-  textureParam: () => assert.fail("Fixture harus menyiapkan ukuran tekstur"),
-  textureImage: () => assert.fail("Fixture harus menyiapkan ukuran tekstur"),
+  prepareCapture: () => 1,
+  ...Object.fromEntries(["bindTexture", "copyCapture", "textureParam", "textureImage"].map(op =>
+    [op, (...args) => { if (captureTrace) actualWat.push([op, ...args]); }])),
+  glError: () => traceError(actualWat),
   drawCapture: () => actualWat.push(["drawCapture", view.getUint8(422761), view.getUint8(422763)]),
 } });
 view = new DataView(wasm.memory.buffer);
@@ -267,9 +271,27 @@ const passEnums = {
   FRAMEBUFFER_COMPLETE: 36053, VIEWPORT: 2978, SCISSOR_BOX: 3088, BLEND_SRC_RGB: 32969,
   BLEND_DST_RGB: 32968, BLEND_SRC_ALPHA: 32971, BLEND_DST_ALPHA: 32970, COLOR_CLEAR_VALUE: 3106,
   DEPTH_WRITEMASK: 2930, COLOR_WRITEMASK: 3107, DEPTH_TEST: 2929, SCISSOR_TEST: 3089,
-  COLOR_BUFFER_BIT: 16384,
+  COLOR_BUFFER_BIT: 16384, TEXTURE_BINDING_2D: 32873, RGB: 6407, RGBA: 6408, UNSIGNED_BYTE: 5121,
+  TEXTURE_WRAP_S: 10242, TEXTURE_WRAP_T: 10243, TEXTURE_MIN_FILTER: 10241, TEXTURE_MAG_FILTER: 10240,
+  CLAMP_TO_EDGE: 33071, LINEAR: 9729, NEAREST: 9728, NO_ERROR: 0,
 };
-let actualWat, passValues, passStatus;
+let actualWat, passValues, passStatus, captureTrace, glErrors, allocationFailure, textureIds;
+function traceError(log) {
+  if (!captureTrace) return 0;
+  const code = glErrors.shift() ?? 0;
+  log.push(["glError", code]);
+  return code;
+}
+function createPassObject(log, kind, id) {
+  const handle = allocationFailure === id ? 0 : id;
+  log.push(["create", kind, handle]);
+  return handle;
+}
+function allocPassObject(count, ptr, kind, id) {
+  assert.equal(count, 1);
+  assert.ok(captureTrace);
+  put(ptr, createPassObject(actualWat, kind, id));
+}
 const passGl = {
   ...gl, ...passEnums,
   getParameter: pname => passValues[pname], isEnabled: pname => passValues[pname],
@@ -317,6 +339,64 @@ for (const [kind, scissor, reuse] of [
   assert.deepEqual(pass.renderState(), { passActive: 0, passFlags: 0, compatMode: 0 }, kind);
   assert.deepEqual(actual, actualWat, `${kind}/scissor ${scissor}/reuse ${reuse}: urutan transisi GL`);
 }
+
+captureTrace = true;
+for (const ptr of [422528, 422544, 422548, 422628, 422632, 422652, 422656]) put(ptr, 0);
+view.setUint8(422662, 0);
+textureIds = [31, 29];
+const managed = createLegacySpritePass({
+  ...passGl,
+  createFramebuffer: () => createPassObject(actual, "framebuffer", 23) || null,
+  createTexture: () => {
+    const id = createPassObject(actual, "texture", textureIds[0]);
+    if (id) textureIds.shift();
+    return id || null;
+  },
+  getError: () => traceError(actual),
+  bindTexture: (...args) => actual.push(["bindTexture", ...args]),
+  texParameteri: (...args) => actual.push(["textureParam", ...args]),
+  texImage2D: (...args) => actual.push(["textureImage", ...args.slice(0, -1), Number(args.at(-1))]),
+  copyTexSubImage2D: (...args) => actual.push(["copyCapture", ...args]),
+});
+for (const [kind, viewport, errors = [], failedId, incomplete = false] of [
+  ["x negatif", [-1, 5, 16, 12]], ["y negatif", [3, -1, 16, 12]],
+  ["ukuran nol", [3, 5, 0, 12]], ["terlalu luas", [3, 5, 4097, 2048]],
+  ["alokasi capture gagal", [3, 5, 16, 12], [], 31],
+  ["penyimpanan capture gagal", [3, 5, 16, 12], [1285]],
+  ["copy gagal", [3, 5, 16, 12], [0, 1282]],
+  ["alokasi tujuan gagal", [3, 5, 16, 12], [], 29],
+  ["penyimpanan tujuan gagal", [3, 5, 16, 12], [0, 1285]],
+  ["alokasi FBO gagal", [3, 5, 16, 12], [], 23],
+  ["FBO tidak lengkap", [3, 5, 16, 12], [], undefined, true],
+  ["pasang ulang", [3, 5, 16, 12]], ["reuse", [2, 1, 16, 12]],
+  ["resize tujuan gagal", [3, 5, 11, 9], [0, 0, 1285]],
+  ["resize kembali ke ukuran lama", [3, 5, 16, 12]],
+  ["resize berhasil", [3, 5, 11, 9]],
+]) {
+  passValues[2978] = viewport;
+  allocationFailure = failedId;
+  passStatus = incomplete ? 36054 : 36053;
+  actualWat = materialCalls = [];
+  glErrors = [...errors];
+  const original = wasm.f5937();
+  if (original) assert.equal(wasm.f5937(), 0, `${kind}: masuk ulang WAT`);
+  wasm.f1705();
+  actual = [];
+  glErrors = [...errors];
+  const result = managed.beginCapturedAlpha((capture, width, height) => {
+    assert.deepEqual([capture, width, height], [31, ...viewport.slice(2)], kind);
+    const { passActive, passFlags } = managed.renderState();
+    actual.push(["drawCapture", passActive, passFlags]);
+  });
+  assert.equal(Number(Boolean(result)), original, kind);
+  if (result) {
+    assert.deepEqual(result, { texture: 29, width: viewport[2], height: viewport[3] }, kind);
+    assert.equal(managed.beginCapturedAlpha(() => assert.fail(kind)), false, `${kind}: masuk ulang`);
+  }
+  assert.equal(managed.end(), Boolean(original), kind);
+  assert.deepEqual(actual, actualWat, `${kind}: urutan alokasi/copy/pass GL`);
+}
+captureTrace = false;
 materialCalls = undefined;
 view.setUint8(422761, 0);
 view.setUint8(422763, 0);

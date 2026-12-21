@@ -73,8 +73,9 @@ with sync_playwright() as playwright:
 
                 if (kind === 'pass') {
                     const pass = createLegacySpritePass(gl);
+                    let sampledTexture = textures[0];
                     const adapter = await createSpriteWebGL(gl, module, createLegacySpriteMaterialHooks(gl, {
-                        pass, textureState: () => ({ webglTexture: textures[0] }),
+                        pass, textureState: () => ({ webglTexture: sampledTexture }),
                     }));
                     const framebuffer = gl.createFramebuffer();
                     const previous = gl.createFramebuffer();
@@ -164,7 +165,56 @@ with sync_playwright() as playwright:
                         check(thrown === failure && !pass.end(), 'alpha: callback gagal dan pass ditutup');
                         restored();
                         check(gl.getError() === gl.NO_ERROR, 'pass: galat WebGL');
+
+                        // Pakai shader fixture yang sama, bukan implementasi shader 1416.
+                        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+                        let source, output;
+                        for (const [x, y, width, height, red] of [[3, 4, 7, 5, 140], [2, 1, 7, 5, 90], [1, 2, 9, 3, 200]]) {
+                            gl.viewport(x, y, width, height);
+                            gl.colorMask(true, true, true, true);
+                            gl.disable(gl.SCISSOR_TEST);
+                            gl.clearColor(0, 1, 0, 1);
+                            gl.clear(gl.COLOR_BUFFER_BIT);
+                            gl.enable(gl.SCISSOR_TEST);
+                            gl.scissor(x, y, width, height);
+                            gl.clearColor(red / 255, 0, 0, 0.25);
+                            gl.clear(gl.COLOR_BUFFER_BIT);
+                            gl.scissor(x, y + height - 1, width, 1);
+                            gl.clearColor(0, 0, 1, 0.25);
+                            gl.clear(gl.COLOR_BUFFER_BIT);
+                            const sourceState = snapshot();
+                            gl.bindTexture(gl.TEXTURE_2D, textures[0]);
+                            const result = pass.beginCapturedAlpha((capture, cw, ch) => {
+                                equal([cw, ch], [width, height], 'capture: ukuran callback');
+                                check(!source || capture === source, 'capture: reuse tekstur');
+                                check(gl.getParameter(gl.TEXTURE_BINDING_2D) === textures[0], 'capture: binding dipulihkan');
+                                check(!pass.beginCapturedAlpha(() => {}), 'capture: tidak boleh bersarang');
+                                source = sampledTexture = capture;
+                                check(adapter.submit(7, 1, { x: 0, y: 0, scaleX: w / width, scaleY: h / height,
+                                    cellWidth: width, cellHeight: height, imageWidth: width, imageHeight: height,
+                                    textureId: 1, color: 0xffffffff }), 'capture: submit');
+                                adapter.flush(7);
+                                const rgba = new Uint8Array(4);
+                                gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+                                equal([...rgba], [red, 0, 0, 0], `capture: piksel bawah = ${rgba}`);
+                                gl.readPixels(width - 1, height - 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+                                equal([...rgba], [0, 0, 255, 0], `capture: piksel atas = ${rgba}`);
+                            });
+                            check(result && result.texture !== source, 'capture: target RGBA terpisah');
+                            check(!output || result.texture === output, 'capture: reuse tekstur tujuan');
+                            output = result.texture;
+                            equal([result.width, result.height], [width, height], 'capture: ukuran tujuan');
+                            check(pass.end(), 'capture: akhir');
+                            check(gl.getParameter(gl.FRAMEBUFFER_BINDING) === previous, 'capture: FBO asal');
+                            equal(snapshot(), sourceState, 'capture: state asal dipulihkan');
+                            check(gl.getError() === gl.NO_ERROR, 'capture: galat WebGL');
+                        }
+                        pass.dispose();
+                        pass.dispose();
+                        check(!gl.isTexture(source) && !gl.isTexture(output) && gl.isTexture(texture), 'capture: dispose');
+                        check(!pass.beginCapturedAlpha(() => {}), 'capture: pass sudah dibuang');
                     } finally {
+                        pass.dispose();
                         adapter.dispose();
                         [texture, incomplete, ...textures].forEach(t => gl.deleteTexture(t));
                         gl.deleteFramebuffer(framebuffer);
@@ -360,7 +410,7 @@ with sync_playwright() as playwright:
             await render('legacy', { passActive: 1, passFlags: 129, compatMode: 2 });
             await render('legacy', { passActive: 129, passFlags: 129 });
             await render('pass');
-            return 'Lulus: 3 jalur × 2 frame × 240 piksel RGBA; 5 state × 8 draw legacy; piksel/state pass alpha dan normal';
+            return 'Lulus: 3 jalur × 2 frame × 240 piksel RGBA; 5 state × 8 draw legacy; pass normal/alpha dan 3 frame capture';
         }''')
         print(result)
     finally:
