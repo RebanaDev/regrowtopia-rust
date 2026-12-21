@@ -442,6 +442,107 @@ mod tests {
         let _ = manager.dispatch_variant(&variants).unwrap();
     }
 
+    /// Host dengan waktu berjalan (untuk timer `Script.Every`).
+    #[derive(Debug)]
+    struct ClockHost {
+        now: RefCell<f64>,
+    }
+
+    impl LuaHost for ClockHost {
+        fn now_ms(&self) -> f64 {
+            *self.now.borrow()
+        }
+        fn on_proton_event(&self, _id: &str, _event: &str, _value: f64) -> bool {
+            false
+        }
+        fn on_ui_event(&self, _id: &str, _event: &str, _value: f64) -> bool {
+            false
+        }
+        fn on_input(&self, _kind: InputType, _x: f64, _y: f64) -> bool {
+            false
+        }
+        fn get_screen(&self) -> Screen {
+            Screen {
+                width: 800.0,
+                height: 600.0,
+            }
+        }
+        fn get_settings(&self) -> ClientSettings {
+            ClientSettings::default()
+        }
+        fn get_players(&self) -> Vec<PlayerInfo> {
+            Vec::new()
+        }
+        fn get_local(&self) -> LocalPlayer {
+            LocalPlayer {
+                netid: -1,
+                name: "me".into(),
+                pos: crate::lua::PlayerPos { x: 0.0, y: 0.0 },
+            }
+        }
+    }
+
+    #[test]
+    fn semua_10_skrip_bersama_di_manager() {
+        let scripts = [
+            "client_tools.lua",
+            "packet_inspector.lua",
+            "proton_custom_components.lua",
+            "proton_dirt_department.lua",
+            "proton_dirt_reactor.lua",
+            "proton_hud.lua",
+            "proton_modern_dialog.lua",
+            "proton_pocket_universe.lua",
+            "proton_uno.lua",
+            "sandbox_runtime.lua",
+        ];
+        let host = Rc::new(RefCell::new(ClockHost {
+            now: RefCell::new(0.0),
+        }));
+        let mut manager = LuaManager::new(host.clone());
+        for name in scripts {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("lua")
+                .join(name);
+            let source = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("baca {}", name));
+            manager
+                .add_script(config(name, &source))
+                .unwrap_or_else(|e| panic!("gagal load {}: {}", name, e));
+        }
+        assert_eq!(manager.len(), 10);
+
+        // 10 tick update dengan waktu berjalan; timer `Script.Every` berjalan.
+        for i in 0..10 {
+            *host.borrow_mut().now.borrow_mut() += 16.0;
+            manager
+                .update(16.0)
+                .unwrap_or_else(|e| panic!("tik {}: {}", i, e));
+        }
+
+        // Dispatch semua 8 event host bertipe; tidak boleh panic.
+        manager.dispatch_proton_event("btn", "click", 1.0).unwrap();
+        manager
+            .dispatch_proton_result("core", "spin", true, "ok")
+            .unwrap();
+        manager.dispatch_proton_animation("hero", "scale").unwrap();
+        manager.dispatch_ui("slider", "change", 0.5).unwrap();
+        manager
+            .dispatch_input(InputType::PointerDown, 10.0, 20.0)
+            .unwrap();
+        manager.dispatch_send_packet(3, "{}").unwrap();
+        manager.dispatch_dialog_result("ya").unwrap();
+        manager
+            .dispatch_variant(&[DispatchArg::Str("Console"), DispatchArg::Str("halo")])
+            .unwrap();
+
+        // Semua skrip masih Running.
+        assert_eq!(
+            manager.statuses(),
+            vec![LuaStatus::Running; 10],
+            "semua skrip harus tetap Running"
+        );
+    }
+
     #[test]
     fn error_satu_skrip_tidak_menghentikan_lain() {
         let mut manager = LuaManager::new(host());
