@@ -55,6 +55,8 @@ const snappedQuadName = "geom_sprite_atlas_unrotated_snapped_quad";
 const rotatedQuadName = "geom_sprite_atlas_rotated_quad";
 const angleQuadName = "geom_sprite_atlas_angle_quad";
 const spriteQuadBufferName = "geom_sprite_atlas_quad_buffer";
+const fastQuadName = "geom_sprite_atlas_fast_quad";
+const fastQuadBufferName = "geom_sprite_atlas_fast_buffer";
 const [tileBoundsId, tileBoundsName] = [1099, "geom_tile_set_grid_bounds"];
 const [tileAnchorId, tileAnchorName] = [1725, "geom_tile_render_anchor"];
 const [tileAdjustId, tileAdjustName] = [3239, "geom_tile_adjust_render_anchor"];
@@ -72,6 +74,8 @@ const expected = [
   spriteQuadName,
   snappedQuadName,
   rotatedQuadName,
+  fastQuadName,
+  fastQuadBufferName,
   tileBoundsName,
   tileAnchorName,
   tileAdjustName,
@@ -185,6 +189,54 @@ const rectBytes = new Uint8Array(wasmExports.memory.buffer, translationBase, 32)
     assert.deepEqual(rectBytes, before, spriteAtlasName);
   }
   console.log(`OK: ${spriteAtlasName}, 4 kasus keluaran dan 3 trap ABI.`);
+}
+
+const fastQuadBase = wasmExports[fastQuadBufferName]();
+const fastQuadBytes = new Uint8Array(wasmExports.memory.buffer, fastQuadBase, 96);
+const fastDefaults = {
+  position: [10, 20], scale: [2, 0.5], image: [32, 16], texture: [64, 64], anchor: 1,
+  pivot: [3, 5], degrees: 0, color: 0xc8643280, batch: 0,
+  textureId: 1, nameLen: 0, maxY: 480, blend: 0, flags: 0,
+  gates: [0, 0], grid: [1, 1, 1, 1],
+};
+const runFastQuad = (dst, c) => wasmExports[fastQuadName](fastQuadBase + dst,
+  ...c.position, ...c.scale, ...c.image, ...c.texture, c.anchor, ...c.pivot, c.degrees,
+  c.color, c.batch, c.textureId, c.nameLen, c.maxY, c.blend, c.flags, ...c.gates, ...c.grid);
+{
+  const vertices = [[-22, 16, 0, 1], [42, 16, 0.5, 1], [42, 24, 0.5, 0.75], [-22, 24, 0, 0.75]];
+  for (const [overrides, status, fixed, packed, shift] of [
+    [{}, 2, [12800, 25600, 51200, 32768], 0, [0, 0]],
+    [{ degrees: 90, blend: 2 }, 2, [6400, 12800, 25600, 32768], 0, [3, 5]],
+    [{ color: -1 }, 1, [0, 0, 0, 0], 0, [0, 0]],
+    [{ batch: 1, blend: 2 }, 1, [], 0x80643219, [0, 0]],
+    [{ color: 0xc8643200 }, 0, [], 0, [0, 0]],
+    [{ position: [10, -5] }, 0, [], 0, [0, 0]],
+    [{ maxY: 15.99 }, 0, [], 0, [0, 0]],
+    [{ textureId: 2000000000 }, 0, [], 0, [0, 0]],
+    [{ batch: 1, texture: [0, 64] }, 0, [], 0, [0, 0]],
+  ]) {
+    for (const dst of [0, 1, 16]) {
+      fastQuadBytes.fill(0xa5);
+      const expected = fastQuadBytes.slice();
+      const view = new DataView(expected.buffer);
+      assert.equal(runFastQuad(dst, { ...fastDefaults, ...overrides }), status, fastQuadName);
+      if (status) {
+        vertices.forEach(([x, y, u, v], i) => {
+          const start = dst + i * (overrides.batch ? 20 : 16);
+          [x - shift[0], y - shift[1], u, v].forEach((n, j) => view.setFloat32(start + 4 * j, n, true));
+          if (overrides.batch) view.setUint32(start + 16, packed, true);
+        });
+        fixed.forEach((n, i) => view.setUint32(dst + 64 + 4 * i, n, true));
+      }
+      assert.deepEqual(fastQuadBytes, expected, fastQuadName);
+    }
+  }
+  const before = fastQuadBytes.slice();
+  for (const dst of [-1, 17, 96]) {
+    assert.throws(() => runFastQuad(dst, { ...fastDefaults, color: 0 }), WebAssembly.RuntimeError);
+    assert.deepEqual(fastQuadBytes, before, fastQuadName);
+  }
+  console.log(`OK: ${fastQuadName}, 27 fixture ABI dan 3 trap alamat.`);
 }
 
 const spriteQuadBase = wasmExports[spriteQuadBufferName]();
@@ -870,9 +922,61 @@ if (process.argv[2] === "--original-wat") {
     ${rotationBlock}
     ${xyStores}
     ${uvStores})`;
+  // Jalankan WAT 1981 utuh dengan dispatch virtual 4789 atau batch 1217.
+  // Kait GPU mencatat atribut dan RGBA sebelum draw; satu entri batch sintetis
+  // cocok dengan tekstur uji, sehingga alokasi/flush tidak dijalankan.
+  const link = (id, refs, name) => fn(id, name).replace(/\bcall (\d+)\b/g, (_, callee) => {
+    assert.ok(refs[callee], `dependensi WAT ${id} → ${callee} belum ditangani`);
+    return `call $${refs[callee]}`;
+  });
+  const fastReference = [
+    link(1981, { 775: "f775", 1503: "f1503", 1831: "f1831", 1217: "f1217" }, fastQuadName),
+    link(1831, { 475: "discard2" }),
+    link(4789, { 363: "renderContext", 1245: "f1245", 1980: "f1980", 1503: "f1503",
+      579: "captureAttribute", 845: "captureDraw", 691: "captureColor", 528: "discard1",
+      745: "discard2", 744: "discard0" }),
+    link(1980, { 632: "discard0", 470: "discard2", 36: "discard2", 1107: "discardRotation", 2786: "f2786" })
+      .replace("call_indirect (type 0)", "call_indirect (type $loadTexture)"),
+    link(2786, { 548: "discard1", 745: "discard2", 691: "captureColor" }),
+    link(1217, { 632: "discard0", 1246: "batchContext", 363: "renderContext", 1245: "f1245",
+      1062: "unexpectedGrowth", 386: "f386", 382: "f382", 1162: "captureBatch" }),
+    `(type $loadTexture (func (param i32)))
+     (type $fastDispatch (func (param i32 i32 i32 i32 f32 i32)))
+     (table 2 funcref)
+     (elem (i32.const 0) $f4789 $discard1)
+     (func $discard0)
+     (func $discard1 (param i32))
+     (func $discard2 (param i32 i32))
+     (func $discardRotation (param f32 i32))
+     (func $unexpectedGrowth (param i32) unreachable)
+     (func $batchContext (param i32) (result i32) i32.const 8192)
+     (func $captureAttribute (param i32 i32 i32 i32 i32)
+       i32.const 5100 local.get 0 i32.const 5 i32.shl i32.add
+       local.get 4 i32.const 32 memory.copy)
+     (func $captureDraw (param i32 i32 i32)
+       local.get 0 i32.const 6 i32.ne
+       local.get 1 i32.or
+       local.get 2 i32.const 4 i32.ne i32.or
+       if unreachable end
+       i32.const 5180 i32.const 1 i32.store)
+     (func $captureColor (param i32 i32 i32 i32)
+       ;; 4789 juga mereset warna sesudah draw. Rekam hanya sebelum draw.
+       i32.const 5180 i32.load i32.eqz if
+         i32.const 5164 local.get 0 i32.store
+         i32.const 5168 local.get 1 i32.store
+         i32.const 5172 local.get 2 i32.store
+         i32.const 5176 local.get 3 i32.store
+         i32.const 5184 i32.const 1 i32.store
+       end)
+     (func $captureBatch (param i32 i32 i32 i32)
+       i32.const 5000 local.get 2 i32.const 80 memory.copy
+       i32.const 5180 i32.const 1 i32.store)`,
+  ];
+  fastReference[0] = fastReference[0].replace("call_indirect (type 21)", "call_indirect (type $fastDispatch)");
   const functions = [
     spriteAtlasReference,
     spriteQuadReference,
+    ...fastReference,
     ...[382, 386, 820, 822, 857, 1245, 2666, 2667].map((id) => fn(id)),
     fn(tileBoundsId, tileBoundsName),
     fn(tileAnchorId, tileAnchorName), fn(tileAdjustId, tileAdjustName),
@@ -921,6 +1025,112 @@ if (process.argv[2] === "--original-wat") {
   }
   const { instance: { exports: original } } = await WebAssembly.instantiate(binary);
   const originalBytes = new Uint8Array(original.memory.buffer, 0, rectBytes.length);
+
+  {
+    const view = new DataView(original.memory.buffer);
+    const result = new Uint8Array(original.memory.buffer, 5000, 80);
+    const capture = new Uint8Array(original.memory.buffer, 5000, 188);
+    const image = 1024, scale = 1200, pivot = 1208, batch = 4096, vtable = 5300;
+    const int = (addr, value) => view.setInt32(addr, value, true);
+    const float = (addr, value) => view.setFloat32(addr, value, true);
+    const runReference = (c) => {
+      capture.fill(0);
+      int(image, vtable);
+      int(vtable + 16, 0);
+      int(vtable + 32, 1);
+      int(image + 20, c.textureId);
+      [...c.texture, ...c.image].forEach((n, i) => int(image + 24 + i * 4, n));
+      view.setUint8(image + 40, c.flags);
+      int(image + 48, c.blend);
+      int(image + 68, c.nameLen);
+      view.setInt8(image + 75, c.longName ? -128 : c.nameLen);
+      float(449452, c.maxY);
+      int(batch + 24, 5500);
+      int(batch + 36, 0);
+      int(batch + 40, 1);
+      int(5500, 5600);
+      int(5600, image);
+      int(5604, c.blend);
+      [449004, 449008, 449524, 449520].forEach((addr, i) => int(addr, c.grid[i]));
+      view.setUint8(8192 + 1796, c.gates[0]);
+      view.setUint8(8192 + 41, c.gates[1]);
+      c.scale.forEach((n, i) => float(scale + i * 4, n));
+      c.pivot.forEach((n, i) => float(pivot + i * 4, n));
+      original[fastQuadName](image, ...c.position, scale, c.anchor, c.color, c.degrees, pivot, c.batch ? batch : 0);
+      if (!view.getInt32(5180, true)) {
+        assert.ok(capture.every((n) => n === 0), "WAT 1981 menulis tanpa draw");
+        return 0;
+      }
+      if (c.batch) return 1;
+      // WAT 4789 menghasilkan atribut XY dan UV planar; ABI menyelinginya.
+      for (let i = 0; i < 4; i += 1) {
+        result.set(capture.subarray(100 + 8 * i, 108 + 8 * i), 16 * i);
+        result.set(capture.subarray(132 + 8 * i, 140 + 8 * i), 16 * i + 8);
+      }
+      result.set(capture.subarray(164, 180), 64);
+      return view.getInt32(5184, true) ? 2 : 1;
+    };
+    const geometry = [
+      {}, { position: [3, -0.25], image: [3, 1], scale: [1, 1] },
+      { position: [2 ** 24, 2 ** 24], image: [3, 7], scale: [3.125, -2] },
+      { position: [-0, -0], scale: [-0, 0] }, { scale: [-1, 0.125] },
+      { scale: [0.25, -1], position: [17, 0] },
+      { position: [NaN, NaN], scale: [Infinity, 1] },
+      { image: [0, 4] }, { image: [4, -1] }, { texture: [0, 64] }, { texture: [64, -1] },
+      { image: [117, 61], texture: [173, 89], position: [-1.1, 30] },
+    ];
+    const modes = [
+      {}, { gates: [1, 1], grid: [1, 2, 3, 1] }, { gates: [1, 2], grid: [11, 5, 4, 13] },
+      { gates: [2, 1] }, { gates: [1, 1], grid: [0, 2, 1, -1] },
+      { degrees: -0, pivot: [Infinity, NaN] },
+      ...[90, -17.125, 1e20, NaN, Infinity].map((degrees) => ({ degrees, gates: [1, 1] })),
+    ];
+    const gatesAndColors = [
+      { textureId: 2000000000 }, { textureId: 2000000000, longName: true },
+      { textureId: 2000000000, nameLen: 1 }, { textureId: 2000000000, nameLen: 256, longName: true },
+      { maxY: 16 }, { maxY: 15.99 }, { maxY: NaN },
+      { position: [10, -4] }, { position: [10, -4.01] },
+      ...[-1, 0, 1, 2, 3, 4].flatMap((blend) =>
+        [0xc8643200, 0xc8643201, 0xc86432fe, 0xffffffff].map((color) => ({ blend, color }))),
+      { color: 0xffffffff, flags: 1 },
+    ];
+    const stats = { exact: 0, nan: 0, skipped: 0 };
+    for (const batch of [0, 1]) {
+      const cases = geometry.flatMap((g) => modes.flatMap((m) =>
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, -1, 9].map((anchor) => ({ ...g, ...m, anchor }))));
+      cases.push(...gatesAndColors);
+      for (const [i, overrides] of cases.entries()) {
+        const c = { ...fastDefaults, ...overrides, batch };
+        const status = runReference(c);
+        for (const dst of [0, 1, 16]) {
+          const label = `WAT 1981: batch=${batch}, kasus=${i}, dst=${dst}`;
+          fastQuadBytes.fill(0xa5);
+          const expected = fastQuadBytes.slice();
+          assert.equal(runFastQuad(dst, c), status, label);
+          if (status) expected.set(result, dst);
+          if (fastQuadBytes.every((n, j) => n === expected[j])) {
+            stats[status ? "exact" : "skipped"] += 1;
+            continue;
+          }
+          const expectedView = new DataView(expected.buffer);
+          const actualView = new DataView(fastQuadBytes.buffer, fastQuadBytes.byteOffset, 96);
+          if (status) for (let v = 0; v < 4; v += 1) {
+            for (let f = 0; f < 4; f += 1) {
+              const offset = dst + v * (batch ? 20 : 16) + 4 * f;
+              if (Number.isNaN(expectedView.getFloat32(offset, true))) {
+                assert.ok(Number.isNaN(actualView.getFloat32(offset, true)),
+                  `${label}, offset=${offset}, aktual=${actualView.getFloat32(offset, true)}`);
+                expected.set(fastQuadBytes.subarray(offset, offset + 4), offset);
+              }
+            }
+          }
+          assert.deepEqual(fastQuadBytes, expected, label);
+          stats.nan += 1;
+        }
+      }
+    }
+    console.log(`OK: WAT 1981 → 4789/1217, ${stats.exact} identik byte demi byte, ${stats.nan} hanya berbeda representasi NaN, ${stats.skipped} tanpa penulisan.`);
+  }
 
   {
     const floatMax = 3.4028234663852886e38;
