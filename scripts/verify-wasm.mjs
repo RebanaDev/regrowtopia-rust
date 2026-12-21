@@ -874,6 +874,13 @@ for (const [, name, , divisor] of quantizationFunctions) {
 if (process.argv[2] === "--original-wat") {
   assert.ok(process.argv[3], "jalur WAT asli diperlukan");
   const originalWat = readFileSync(process.argv[3], "utf8");
+  // Exercise the Rust flush API without adding test exports to the release WASM.
+  execFileSync("cargo", ["test", "--locked", "--lib",
+    "sprite::flush_diff::wat_470_mode_0_trace_matches_rust", "--",
+    "--exact", "--ignored", "--nocapture"], {
+    env: { ...process.env, REGROWTOPIA_ORIGINAL_WAT: process.argv[3] },
+    stdio: "inherit",
+  });
   const fn = (id, name) => {
     const pattern = new RegExp(`^  \\(func \\(;${id};\\) \\(type \\d+\\)([\\s\\S]*?)(?=^  \\S)`, "m");
     const match = originalWat.match(pattern);
