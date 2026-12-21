@@ -274,10 +274,8 @@ pub struct SpriteBatchTextureState {
 }
 
 impl SpriteBatchTextureState {
-    fn compatible(self, next: Self) -> bool {
-        !(missing_texture(self.texture_id, self.texture_name_len)
-            || missing_texture(next.texture_id, next.texture_name_len))
-            && self.flags == next.flags
+    fn is_missing(self) -> bool {
+        missing_texture(self.texture_id, self.texture_name_len)
     }
 }
 
@@ -421,13 +419,21 @@ impl SpriteBatches {
                 blend_mode: run.blend_mode,
                 color,
             };
-            // WAT 470 tidak melebur draw lintas entri. State material boleh
-            // tetap aktif jika kedua tekstur tersedia, flag utuh sama, dan
-            // blend serta warna awal sama. Bind tetap dipanggil tiap entri.
+            // WAT 470 still binds and draws each run separately. Material can
+            // stay active if both textures are available and their full flags,
+            // queued blend, and first vertex color match.
             let reuse = previous.is_some_and(|prev| {
-                prev.blend_mode == material.blend_mode
+                // WAT checks the previous texture first and skips the next
+                // lookup if it is missing. Availability precedes blend/color.
+                let prev_state = texture_state(prev.texture);
+                if prev_state.is_missing() {
+                    return false;
+                }
+                let next_state = texture_state(material.texture);
+                !next_state.is_missing()
+                    && prev.blend_mode == material.blend_mode
                     && prev.color == material.color
-                    && texture_state(prev.texture).compatible(texture_state(material.texture))
+                    && prev_state.flags == next_state.flags
             });
             if !reuse && let Some(prev) = previous {
                 emit(SpriteBatchEvent::Reset(prev));
@@ -744,6 +750,9 @@ fn axis_bounds(position: f32, size: f32, scale: f32, alignment: u8, anchor_zero:
         _ => [start - extra, end],
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod flush_diff;
 
 #[cfg(test)]
 mod tests {
