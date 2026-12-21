@@ -234,14 +234,10 @@ pub extern "C" fn geom_surface_first_blocking_row(
 ) -> u16 {
     use crate::sprite::surface::ObstacleRow;
     let len = rows_len as usize;
-    let slice = unsafe {
-        std::slice::from_raw_parts(rows_ptr as *const ObstacleRow, len)
-    };
-    crate::sprite::surface::first_blocking_row(
-        slice,
-        start_row,
-        move |slot| (u32::from(slot) == item_slot).then(|| surface_item(item_id, attributes)),
-    )
+    let slice = unsafe { std::slice::from_raw_parts(rows_ptr as *const ObstacleRow, len) };
+    crate::sprite::surface::first_blocking_row(slice, start_row, move |slot| {
+        (u32::from(slot) == item_slot).then(|| surface_item(item_id, attributes))
+    })
 }
 
 /// Lookup tegel WAT 406 di grid render melalui parameter skalar.
@@ -264,17 +260,13 @@ pub extern "C" fn geom_surface_tile_lookup(
     _tile_extra: u32,
 ) -> u32 {
     use crate::sprite::surface::{ObstacleRow, tile_lookup};
-    tile_lookup(
-        [gx, gy, gw, gh],
-        col,
-        row,
-        grid_width,
-        move |_| Some(ObstacleRow {
+    tile_lookup([gx, gy, gw, gh], col, row, grid_width, move |_| {
+        Some(ObstacleRow {
             foreground: tile_fg,
             flags: tile_flags,
             extra_kind: 0,
-        }),
-    )
+        })
+    })
     .map_or(0, |(fg, flags, _)| u32::from(fg) | (u32::from(flags) << 16))
 }
 
@@ -336,7 +328,7 @@ pub extern "C" fn geom_surface_tile_vertices(
                 extra_kind: tile_extra,
             })
         },
-        move |slot| (u32::from(slot) == item_slot).then(|| item),
+        move |slot| (u32::from(slot) == item_slot).then_some(item),
     ) else {
         return 0;
     };

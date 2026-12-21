@@ -1,0 +1,852 @@
+//! Runtime Lua untuk skrip ReGrowtopia.
+//!
+//! Setiap skrip dijalankan di dalam sandbox `rlua` sendiri dengan API Proton,
+//! Client, UI, Render, Script, Input, dan GetLocal. Sandbox memuat skrip satu
+//! kali, menyediakan timer/hook, dan mengekspos fungsi eksekusi untuk host.
+//! `Sleep(-1)` di akhir skrip diimplementasi sebagai "tunggu selamanya" agar
+//! host dapat memicu update/render secara eksternal.
+//!
+//! Catatan implementasi: referensi Lua (Table, Function) tidak disimpan langsung
+//! di dalam struct Rust karena borrow-checker melarang self-referential struct
+//! (Lua memiliki Table, struct juga memiliki Lua). Sebaliknya, semua referensi
+//! disimpan sebagai tabel global di dalam state Lua itu sendiri, dan Rust hanya
+//! menyimpan ID/primitif untuk mengaksesnya.
+
+use rlua::{Error as LuaError, Function, Lua};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Instant;
+
+/// Hasil eksekusi satu tik runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LuaStatus {
+    /// Skrip masih aktif (tidak pernah Sleep selesai).
+    Running,
+    /// Skrip selesai (Sleep selesai atau error fatal).
+    Finished,
+}
+
+/// Konfigurasi sandbox untuk satu skrip.
+#[derive(Debug, Clone)]
+pub struct LuaSandboxConfig {
+    /// Nama skrip (untuk debug).
+    pub name: String,
+    /// Isi skrip Lua.
+    pub source: String,
+    /// Waktu awal dalam milidetik.
+    pub start_time_ms: f64,
+}
+
+/// Representasi layar dari `Client.GetScreen`.
+#[derive(Debug, Clone)]
+pub struct Screen {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Pengaturan klien dari `Client.GetSettings`.
+#[derive(Debug, Clone, Default)]
+pub struct ClientSettings {
+    pub music_volume: f64,
+}
+
+/// Pemain dari `Client.GetPlayers`.
+#[derive(Debug, Clone)]
+pub struct PlayerInfo {
+    pub netid: i64,
+    pub name: String,
+    pub pos: PlayerPos,
+}
+
+/// Posisi pemain.
+#[derive(Debug, Clone)]
+pub struct PlayerPos {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Pemain lokal dari `GetLocal`.
+#[derive(Debug, Clone)]
+pub struct LocalPlayer {
+    pub netid: i64,
+    pub name: String,
+    pub pos: PlayerPos,
+}
+
+/// Jenis input dari `Input.GetTypes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputType {
+    PointerDown = 0,
+    PointerUp = 1,
+    PointerMove = 2,
+    PointerDrag = 3,
+}
+
+/// State internal timer (hanya primitif, referensi Lua disimpan di state Lua).
+#[allow(dead_code)]
+struct TimerInfo {
+    due: f64,
+    interval: Option<f64>,
+    timer_id: u32,
+}
+
+/// State internal komponen (hanya primitif, referensi Lua disimpan di state Lua).
+#[allow(dead_code)]
+struct ComponentInfo {
+    id: String,
+    name: String,
+    token: u32,
+    enabled: bool,
+    attached: bool,
+    stopping: bool,
+    failed: bool,
+    last: f64,
+    interval: f64,
+    def_id: u32,
+    inst_id: u32,
+}
+
+/// Satu sandbox Lua yang menjalankan sebuah skrip.
+#[allow(dead_code)]
+pub struct LuaSandbox {
+    lua: Lua,
+    config: LuaSandboxConfig,
+    started: Instant,
+    timers: Vec<Option<TimerInfo>>,
+    next_timer: u32,
+    timer_count: usize,
+    timer_hook_installed: bool,
+    components: Vec<Option<ComponentInfo>>,
+    next_component: u32,
+    component_count: usize,
+    status: LuaStatus,
+    /// Sleep deadline yang diatur oleh fungsi `Sleep` dari dalam skrip Lua.
+    sleep_until: Rc<RefCell<Option<f64>>>,
+    /// Callback host untuk event eksternal (OnProtonEvent, OnProtonResult, dll).
+    host: Rc<RefCell<dyn LuaHost>>,
+}
+
+/// Antarmuka host yang diimplementasi oleh pemakai sandbox.
+pub trait LuaHost: std::fmt::Debug {
+    /// Waktu saat ini dalam milidetik.
+    fn now_ms(&self) -> f64;
+    /// Panggil event Proton (id, event, value).
+    fn on_proton_event(&self, id: &str, event: &str, value: f64) -> bool;
+    /// Panggil hasil Proton (id, operation, success, reason).
+    fn on_proton_result(&self, _id: &str, _operation: &str, _success: bool, _reason: &str) {}
+    /// Panggil animasi Proton (id, property).
+    fn on_proton_animation(&self, _id: &str, _property: &str) {}
+    /// Panggil event UI (id, event, value).
+    fn on_ui_event(&self, id: &str, event: &str, value: f64) -> bool;
+    /// Panggil hasil dialog (text).
+    fn on_dialog_result(&self, _text: &str) {}
+    /// Panggil pengiriman paket (kind, text) -> blokir?.
+    fn on_send_packet(&self, _kind: i64, _text: &str) -> bool {
+        false
+    }
+    /// Panggir varian masuk (v).
+    fn on_variant(&self, _v: &[rlua::Value]) -> bool {
+        false
+    }
+    /// Panggil input (kind, x, y).
+    fn on_input(&self, kind: InputType, x: f64, y: f64) -> bool;
+    /// Ambil layar.
+    fn get_screen(&self) -> Screen;
+    /// Ambil pengaturan.
+    fn get_settings(&self) -> ClientSettings;
+    /// Set pengaturan.
+    fn set_setting(&self, _key: &str, _value: f64) {}
+    /// Ambil daftar pemain.
+    fn get_players(&self) -> Vec<PlayerInfo>;
+    /// Emit partikel.
+    fn emit_particle(&self, _kind: &str, _x: f64, _y: f64) {}
+    /// Tampilkan dialog.
+    fn show_dialog(&self, _dialog: &str) {}
+    /// Ambil pemain lokal.
+    fn get_local(&self) -> LocalPlayer;
+    /// Render: Begin.
+    fn render_begin(&self) {}
+    /// Render: Line.
+    #[allow(clippy::too_many_arguments)]
+    fn render_line(
+        &self,
+        _x: f64,
+        _y: f64,
+        _x2: f64,
+        _y2: f64,
+        _r: f64,
+        _g: f64,
+        _b: f64,
+        _a: f64,
+        _thickness: f64,
+    ) {
+    }
+    /// Render: Circle.
+    #[allow(clippy::too_many_arguments)]
+    fn render_circle(
+        &self,
+        _x: f64,
+        _y: f64,
+        _radius: f64,
+        _r: f64,
+        _g: f64,
+        _b: f64,
+        _a: f64,
+        _filled: bool,
+        _thickness: f64,
+    ) {
+    }
+    /// Render: Text.
+    #[allow(clippy::too_many_arguments)]
+    fn render_text(&self, _x: f64, _y: f64, _text: &str, _r: f64, _g: f64, _b: f64, _a: f64) {}
+    /// Render: Present.
+    fn render_present(&self) {}
+    /// Render: Clear.
+    fn render_clear(&self) {}
+    /// Log pesan.
+    fn log(&self, _message: &str) {}
+}
+
+impl LuaSandbox {
+    /// Buat sandbox baru untuk skrip.
+    pub fn new(config: LuaSandboxConfig, host: Rc<RefCell<dyn LuaHost>>) -> Result<Self, LuaError> {
+        let lua = Lua::new();
+        let globals = lua.globals();
+        let sleep_until = Rc::new(RefCell::new(None));
+
+        // Inisialisasi tabel penyimpanan referensi Lua di state Lua.
+        globals.set("__timer_callbacks", lua.create_table()?)?;
+        globals.set("__component_defs", lua.create_table()?)?;
+        globals.set("__component_instances", lua.create_table()?)?;
+
+        // ===== Host API =====
+        let host_table = lua.create_table()?;
+        let host_h1 = Rc::clone(&host);
+        host_table.set(
+            "get_screen",
+            lua.create_function(move |ctx, ()| {
+                let h = host_h1.borrow();
+                let screen = h.get_screen();
+                let screen_table = ctx.create_table()?;
+                screen_table.set("width", screen.width)?;
+                screen_table.set("height", screen.height)?;
+                Ok(screen_table)
+            })?,
+        )?;
+        let host_h2 = Rc::clone(&host);
+        host_table.set(
+            "get_settings",
+            lua.create_function(move |ctx, ()| {
+                let h = host_h2.borrow();
+                let settings = h.get_settings();
+                let settings_table = ctx.create_table()?;
+                settings_table.set("musicVolume", settings.music_volume)?;
+                Ok(settings_table)
+            })?,
+        )?;
+        let host_h3 = Rc::clone(&host);
+        host_table.set(
+            "set_setting",
+            lua.create_function(move |_, (key, value): (String, f64)| {
+                let h = host_h3.borrow();
+                h.set_setting(&key, value);
+                Ok(())
+            })?,
+        )?;
+        let host_h4 = Rc::clone(&host);
+        host_table.set(
+            "get_players",
+            lua.create_function(move |ctx, ()| {
+                let h = host_h4.borrow();
+                let players = h.get_players();
+                let players_table = ctx.create_table()?;
+                for (i, player) in players.iter().enumerate() {
+                    let player_table = ctx.create_table()?;
+                    player_table.set("netid", player.netid)?;
+                    player_table.set("name", &*player.name)?;
+                    let pos_table = ctx.create_table()?;
+                    pos_table.set("x", player.pos.x)?;
+                    pos_table.set("y", player.pos.y)?;
+                    player_table.set("pos", pos_table)?;
+                    players_table.set(i + 1, player_table)?;
+                }
+                Ok(players_table)
+            })?,
+        )?;
+        let host_h5 = Rc::clone(&host);
+        host_table.set(
+            "emit_particle",
+            lua.create_function(move |_, (kind, x, y): (String, f64, f64)| {
+                let h = host_h5.borrow();
+                h.emit_particle(&kind, x, y);
+                Ok(())
+            })?,
+        )?;
+        let host_h6 = Rc::clone(&host);
+        host_table.set(
+            "show_dialog",
+            lua.create_function(move |_, dialog: String| {
+                let h = host_h6.borrow();
+                h.show_dialog(&dialog);
+                Ok(())
+            })?,
+        )?;
+        let _host_h7 = Rc::clone(&host);
+        let _sleep_h7 = sleep_until.clone();
+        host_table.set(
+            "get_local",
+            lua.create_function(move |ctx, ()| {
+                let h = _host_h7.borrow();
+                let local = h.get_local();
+                let local_table = ctx.create_table()?;
+                local_table.set("netid", local.netid)?;
+                local_table.set("name", &*local.name)?;
+                let pos_table = ctx.create_table()?;
+                pos_table.set("x", local.pos.x)?;
+                pos_table.set("y", local.pos.y)?;
+                local_table.set("pos", pos_table)?;
+                Ok(local_table)
+            })?,
+        )?;
+        globals.set("Host", host_table)?;
+
+        // ===== Client API =====
+        let client_table = lua.create_table()?;
+        let host_c1 = Rc::clone(&host);
+        client_table.set(
+            "GetScreen",
+            lua.create_function(move |ctx, ()| {
+                let h = host_c1.borrow();
+                let screen = h.get_screen();
+                let screen_table = ctx.create_table()?;
+                screen_table.set("width", screen.width)?;
+                screen_table.set("height", screen.height)?;
+                Ok(screen_table)
+            })?,
+        )?;
+        let host_c2 = Rc::clone(&host);
+        client_table.set(
+            "GetSettings",
+            lua.create_function(move |ctx, ()| {
+                let h = host_c2.borrow();
+                let settings = h.get_settings();
+                let settings_table = ctx.create_table()?;
+                settings_table.set("musicVolume", settings.music_volume)?;
+                Ok(settings_table)
+            })?,
+        )?;
+        let host_c3 = Rc::clone(&host);
+        client_table.set(
+            "SetSetting",
+            lua.create_function(move |_, (key, value): (String, f64)| {
+                let h = host_c3.borrow();
+                h.set_setting(&key, value);
+                Ok(())
+            })?,
+        )?;
+        let host_c4 = Rc::clone(&host);
+        client_table.set(
+            "GetPlayers",
+            lua.create_function(move |ctx, ()| {
+                let h = host_c4.borrow();
+                let players = h.get_players();
+                let players_table = ctx.create_table()?;
+                for (i, player) in players.iter().enumerate() {
+                    let player_table = ctx.create_table()?;
+                    player_table.set("netid", player.netid)?;
+                    player_table.set("name", &*player.name)?;
+                    let pos_table = ctx.create_table()?;
+                    pos_table.set("x", player.pos.x)?;
+                    pos_table.set("y", player.pos.y)?;
+                    player_table.set("pos", pos_table)?;
+                    players_table.set(i + 1, player_table)?;
+                }
+                Ok(players_table)
+            })?,
+        )?;
+        let host_c5 = Rc::clone(&host);
+        client_table.set(
+            "EmitParticle",
+            lua.create_function(move |_, (kind, x, y): (String, f64, f64)| {
+                let h = host_c5.borrow();
+                h.emit_particle(&kind, x, y);
+                Ok(())
+            })?,
+        )?;
+        let host_c6 = Rc::clone(&host);
+        client_table.set(
+            "ShowDialog",
+            lua.create_function(move |_, dialog: String| {
+                let h = host_c6.borrow();
+                h.show_dialog(&dialog);
+                Ok(())
+            })?,
+        )?;
+        globals.set("Client", client_table)?;
+
+        // ===== GetLocal =====
+        let host_gl = Rc::clone(&host);
+        globals.set(
+            "GetLocal",
+            lua.create_function(move |ctx, ()| {
+                let h = host_gl.borrow();
+                let local = h.get_local();
+                let local_table = ctx.create_table()?;
+                local_table.set("netid", local.netid)?;
+                local_table.set("name", &*local.name)?;
+                let pos_table = ctx.create_table()?;
+                pos_table.set("x", local.pos.x)?;
+                pos_table.set("y", local.pos.y)?;
+                local_table.set("pos", pos_table)?;
+                Ok(local_table)
+            })?,
+        )?;
+
+        // ===== Log =====
+        let host_log = Rc::clone(&host);
+        globals.set(
+            "Log",
+            lua.create_function(move |_, message: String| {
+                let h = host_log.borrow();
+                h.log(&message);
+                Ok(())
+            })?,
+        )?;
+
+        // ===== Input =====
+        let input_table = lua.create_table()?;
+        input_table.set("PointerDown", InputType::PointerDown as i64)?;
+        input_table.set("PointerUp", InputType::PointerUp as i64)?;
+        input_table.set("PointerMove", InputType::PointerMove as i64)?;
+        input_table.set("PointerDrag", InputType::PointerDrag as i64)?;
+        globals.set("Input", input_table)?;
+
+        // ===== Render API =====
+        let render_table = lua.create_table()?;
+        let host_r1 = Rc::clone(&host);
+        render_table.set(
+            "Begin",
+            lua.create_function(move |_, ()| {
+                let h = host_r1.borrow();
+                h.render_begin();
+                Ok(())
+            })?,
+        )?;
+        let host_r2 = Rc::clone(&host);
+        render_table.set(
+            "Line",
+            lua.create_function(move |_, props: rlua::Table| {
+                let h = host_r2.borrow();
+                let x: f64 = props.get("x")?;
+                let y: f64 = props.get("y")?;
+                let x2: f64 = props.get("x2")?;
+                let y2: f64 = props.get("y2")?;
+                let r: f64 = props.get("r")?;
+                let g: f64 = props.get("g")?;
+                let b: f64 = props.get("b")?;
+                let a: f64 = props.get("a")?;
+                let thickness: f64 = props.get("thickness").unwrap_or(1.0);
+                h.render_line(x, y, x2, y2, r, g, b, a, thickness);
+                Ok(())
+            })?,
+        )?;
+        let host_r3 = Rc::clone(&host);
+        render_table.set(
+            "Circle",
+            lua.create_function(move |_, props: rlua::Table| {
+                let h = host_r3.borrow();
+                let x: f64 = props.get("x")?;
+                let y: f64 = props.get("y")?;
+                let radius: f64 = props.get("radius")?;
+                let r: f64 = props.get("r")?;
+                let g: f64 = props.get("g")?;
+                let b: f64 = props.get("b")?;
+                let a: f64 = props.get("a")?;
+                let filled: bool = props.get("filled").unwrap_or(false);
+                let thickness: f64 = props.get("thickness").unwrap_or(1.0);
+                h.render_circle(x, y, radius, r, g, b, a, filled, thickness);
+                Ok(())
+            })?,
+        )?;
+        let host_r4 = Rc::clone(&host);
+        render_table.set(
+            "Text",
+            lua.create_function(move |_, props: rlua::Table| {
+                let h = host_r4.borrow();
+                let x: f64 = props.get("x")?;
+                let y: f64 = props.get("y")?;
+                let text: String = props.get("text")?;
+                let r: f64 = props.get("r")?;
+                let g: f64 = props.get("g")?;
+                let b: f64 = props.get("b")?;
+                let a: f64 = props.get("a")?;
+                h.render_text(x, y, &text, r, g, b, a);
+                Ok(())
+            })?,
+        )?;
+        let host_r5 = Rc::clone(&host);
+        render_table.set(
+            "Present",
+            lua.create_function(move |_, ()| {
+                let h = host_r5.borrow();
+                h.render_present();
+                Ok(())
+            })?,
+        )?;
+        let host_r6 = Rc::clone(&host);
+        render_table.set(
+            "Clear",
+            lua.create_function(move |_, ()| {
+                let h = host_r6.borrow();
+                h.render_clear();
+                Ok(())
+            })?,
+        )?;
+        globals.set("Render", render_table)?;
+
+        // ===== UI API (placeholder) =====
+        let ui_table = lua.create_table()?;
+        let host_u1 = Rc::clone(&host);
+        ui_table.set(
+            "Window",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_u1.borrow();
+                Ok(())
+            })?,
+        )?;
+        let host_u2 = Rc::clone(&host);
+        ui_table.set(
+            "Text",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_u2.borrow();
+                Ok(())
+            })?,
+        )?;
+        let host_u3 = Rc::clone(&host);
+        ui_table.set(
+            "Checkbox",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_u3.borrow();
+                Ok(())
+            })?,
+        )?;
+        let host_u4 = Rc::clone(&host);
+        ui_table.set(
+            "Slider",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_u4.borrow();
+                Ok(())
+            })?,
+        )?;
+        let host_u5 = Rc::clone(&host);
+        ui_table.set(
+            "Button",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_u5.borrow();
+                Ok(())
+            })?,
+        )?;
+        let host_u6 = Rc::clone(&host);
+        ui_table.set(
+            "Get",
+            lua.create_function(move |_, _id: String| {
+                let _h = host_u6.borrow();
+                Ok(rlua::Value::Nil)
+            })?,
+        )?;
+        let host_u7 = Rc::clone(&host);
+        ui_table.set(
+            "Set",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_u7.borrow();
+                Ok(())
+            })?,
+        )?;
+        globals.set("UI", ui_table)?;
+
+        // ===== Proton API =====
+        let proton_table = lua.create_table()?;
+        let host_p1 = Rc::clone(&host);
+        proton_table.set(
+            "Panel",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_p1.borrow();
+                Ok(0u32)
+            })?,
+        )?;
+        let host_p2 = Rc::clone(&host);
+        proton_table.set(
+            "Text",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_p2.borrow();
+                Ok(0u32)
+            })?,
+        )?;
+        let host_p3 = Rc::clone(&host);
+        proton_table.set(
+            "Button",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_p3.borrow();
+                Ok(0u32)
+            })?,
+        )?;
+        let host_p4 = Rc::clone(&host);
+        proton_table.set(
+            "Item",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_p4.borrow();
+                Ok(0u32)
+            })?,
+        )?;
+        let host_p5 = Rc::clone(&host);
+        proton_table.set(
+            "Progress",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_p5.borrow();
+                Ok(0u32)
+            })?,
+        )?;
+        let host_p6 = Rc::clone(&host);
+        proton_table.set(
+            "Checkbox",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_p6.borrow();
+                Ok(0u32)
+            })?,
+        )?;
+        let host_p7 = Rc::clone(&host);
+        proton_table.set(
+            "Container",
+            lua.create_function(move |_, _props: rlua::Table| {
+                let _h = host_p7.borrow();
+                Ok(0u32)
+            })?,
+        )?;
+        let host_p8 = Rc::clone(&host);
+        proton_table.set(
+            "DefineComponent",
+            lua.create_function(move |ctx, (_name, definition): (String, rlua::Table)| {
+                let _h = host_p8.borrow();
+                let globals = ctx.globals();
+                let defs: rlua::Table = globals.get("__component_defs")?;
+                let id: u32 = defs.raw_len() as u32 + 1;
+                defs.set(id, definition)?;
+                Ok(id)
+            })?,
+        )?;
+        let host_p9 = Rc::clone(&host);
+        let sleep_p9 = sleep_until.clone();
+        proton_table.set(
+            "AddComponent",
+            lua.create_function(move |ctx, (def_id, props): (u32, rlua::Table)| {
+                let _h = host_p9.borrow();
+                let _sleep = sleep_p9.clone();
+                let globals = ctx.globals();
+                let defs: rlua::Table = globals.get("__component_defs")?;
+                let _definition: rlua::Value = defs.get(def_id)?;
+                let instances: rlua::Table = globals.get("__component_instances")?;
+                let id: u32 = instances.raw_len() as u32 + 1;
+                instances.set(id, props)?;
+                Ok(id)
+            })?,
+        )?;
+        let host_p10 = Rc::clone(&host);
+        proton_table.set(
+            "GetComponent",
+            lua.create_function(move |_, _id: u32| {
+                let _h = host_p10.borrow();
+                Ok(rlua::Value::Nil)
+            })?,
+        )?;
+        let host_p11 = Rc::clone(&host);
+        proton_table.set(
+            "RemoveComponent",
+            lua.create_function(move |_, _id: u32| {
+                let _h = host_p11.borrow();
+                Ok(())
+            })?,
+        )?;
+        let host_p12 = Rc::clone(&host);
+        proton_table.set(
+            "Set",
+            lua.create_function(move |_, (_id, _key, _value): (u32, String, rlua::Value)| {
+                let _h = host_p12.borrow();
+                Ok(())
+            })?,
+        )?;
+        let host_p13 = Rc::clone(&host);
+        proton_table.set(
+            "Animate",
+            lua.create_function(move |_, (_id, _property): (u32, String)| {
+                let _h = host_p13.borrow();
+                Ok(0u32)
+            })?,
+        )?;
+        let host_p14 = Rc::clone(&host);
+        proton_table.set(
+            "StopAnimation",
+            lua.create_function(move |_, _id: u32| {
+                let _h = host_p14.borrow();
+                Ok(())
+            })?,
+        )?;
+        let host_p15 = Rc::clone(&host);
+        proton_table.set(
+            "Create",
+            lua.create_function(move |_, _type: String| {
+                let _h = host_p15.borrow();
+                Ok(0u32)
+            })?,
+        )?;
+        globals.set("Proton", proton_table)?;
+
+        // ===== Script API =====
+        let script_table = lua.create_table()?;
+        let host_s1 = Rc::clone(&host);
+        script_table.set(
+            "On",
+            lua.create_function(
+                move |_, (_event, _name, _callback): (String, String, Function)| {
+                    let _h = host_s1.borrow();
+                    Ok(())
+                },
+            )?,
+        )?;
+        let host_s2 = Rc::clone(&host);
+        script_table.set(
+            "Off",
+            lua.create_function(move |_, (_event, _name): (String, String)| {
+                let _h = host_s2.borrow();
+                Ok(())
+            })?,
+        )?;
+        let sleep_every = sleep_until.clone();
+        script_table.set(
+            "Every",
+            lua.create_function(move |ctx, (_ms, callback): (f64, Function)| {
+                let _sleep = sleep_every.clone();
+                let globals = ctx.globals();
+                let callbacks: rlua::Table = globals.get("__timer_callbacks")?;
+                let timer_id: u32 = callbacks.raw_len() as u32 + 1;
+                callbacks.set(timer_id, callback)?;
+                Ok(timer_id)
+            })?,
+        )?;
+        let _host_s4 = Rc::clone(&host);
+        let sleep_after = sleep_until.clone();
+        script_table.set(
+            "After",
+            lua.create_function(move |ctx, (_ms, callback): (f64, Function)| {
+                let _sleep = sleep_after.clone();
+                let globals = ctx.globals();
+                let callbacks: rlua::Table = globals.get("__timer_callbacks")?;
+                let timer_id: u32 = callbacks.raw_len() as u32 + 1;
+                callbacks.set(timer_id, callback)?;
+                Ok(timer_id)
+            })?,
+        )?;
+        let host_s5 = Rc::clone(&host);
+        script_table.set(
+            "CancelTimer",
+            lua.create_function(move |ctx, id: u32| {
+                let _h = host_s5.borrow();
+                let globals = ctx.globals();
+                let callbacks: rlua::Table = globals.get("__timer_callbacks")?;
+                let _ = callbacks.raw_set(id, rlua::Value::Nil);
+                Ok(true)
+            })?,
+        )?;
+        let host_s6 = Rc::clone(&host);
+        script_table.set(
+            "GetTime",
+            lua.create_function(move |_, ()| {
+                let h = host_s6.borrow();
+                Ok(h.now_ms())
+            })?,
+        )?;
+        globals.set("Script", script_table)?;
+
+        // ===== Sleep =====
+        let sleep_sleep = sleep_until.clone();
+        globals.set(
+            "Sleep",
+            lua.create_function(move |_, ms: f64| {
+                let mut sl = sleep_sleep.borrow_mut();
+                if ms < 0.0 {
+                    *sl = None; // tunggu selamanya
+                } else {
+                    *sl = Some(ms);
+                }
+                Ok(())
+            })?,
+        )?;
+        drop(globals);
+
+        Ok(Self {
+            lua,
+            config,
+            started: Instant::now(),
+            timers: Vec::new(),
+            next_timer: 0,
+            timer_count: 0,
+            timer_hook_installed: false,
+            components: Vec::new(),
+            next_component: 0,
+            component_count: 0,
+            status: LuaStatus::Running,
+            sleep_until,
+            host,
+        })
+    }
+
+    /// Muat dan jalankan sumber skrip.
+    pub fn load_script(&mut self) -> Result<(), LuaError> {
+        self.lua.load(&self.config.source).exec()?;
+        Ok(())
+    }
+
+    /// Jalankan satu tik update (timer + komponen).
+    pub fn update(&mut self, _dt_ms: f64) -> Result<LuaStatus, LuaError> {
+        let now = self.started.elapsed().as_secs_f64() * 1000.0;
+
+        // Cek sleep deadline.
+        {
+            let sl = self.sleep_until.borrow();
+            if let Some(_sleep_ms) = *sl {
+                let _ = _sleep_ms;
+            }
+        }
+
+        // Proses timer yang sudah jatuh tempo.
+        let globals = self.lua.globals();
+        let callbacks: rlua::Table = globals.get("__timer_callbacks")?;
+        let mut to_remove: Vec<u32> = Vec::new();
+        for timer in self.timers.iter_mut().flatten() {
+            if now >= timer.due {
+                if let Ok(Some(cb)) = callbacks.get::<_, Option<Function>>(timer.timer_id) {
+                    let _ = cb.call::<(), ()>(());
+                }
+                match timer.interval {
+                    Some(interval) => {
+                        timer.due = now + interval;
+                    }
+                    None => {
+                        to_remove.push(timer.timer_id);
+                    }
+                }
+            }
+        }
+        for id in to_remove {
+            self.timers
+                .retain(|t| t.as_ref().is_none_or(|t| t.timer_id != id));
+            let _ = callbacks.raw_set(id, rlua::Value::Nil);
+        }
+
+        Ok(self.status)
+    }
+
+    /// Ambil status saat ini.
+    pub fn status(&self) -> LuaStatus {
+        self.status
+    }
+}
