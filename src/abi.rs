@@ -5,13 +5,15 @@
 //! tangan WASM masing-masing.
 
 use crate::geom::{
-    TILE_CATALOG_ENTRY_SIZE, TILE_RENDER_RECORD_SIZE, TileRenderCatalog, acosf, atan2f, cos_kernel,
-    flag_to_scale, grid_row_offset, is_even, is_power_of_two_or_zero, is_special_tile_id,
-    item_scale, lcg_rand_range, lerp_random, move_towards, move_towards_angle, rect_corner_delta,
-    rect_expand, rect_from_xywh, rect_overlaps, rect_record_size, rect_translate_scalars,
-    scale_high_res, scale_index_16, signed_to_unit, sin_kernel, tile_render_position_from_record,
-    translate_rect_in_place, vec2_angle_degrees, vec2_distance, vec2_length,
-    vec2_normalize_in_place,
+    TILE_CATALOG_ENTRY_SIZE, TILE_RENDER_RECORD_SIZE, TileRenderCatalog, acosf, ascii_to_lower,
+    ascii_to_lower_masked, ascii_to_upper, ascii_to_upper_masked, atan2f, cos_kernel,
+    flag_to_scale, grid_row_offset, grid_row_offset_2248, is_even, is_power_of_two_or_zero,
+    is_special_tile_id, item_scale, lcg_rand_range, lerp_random, move_towards, move_towards_angle,
+    non_negative_or, rect_corner_delta, rect_expand, rect_from_xywh, rect_overlaps,
+    rect_record_size, rect_translate_scalars, rotate_xor_mask, scale_high_res, scale_index_16,
+    select_small_byte, signed_to_unit, sin_kernel, swap_low_bytes,
+    tile_render_position_from_record, translate_rect_in_place, unsigned_span_min,
+    vec2_angle_degrees, vec2_distance, vec2_length, vec2_normalize_in_place,
 };
 use crate::mat4::{self, Mat4};
 use crate::uno::{COLORS, Card, Kind, Phase, Player, Uno};
@@ -130,6 +132,66 @@ pub extern "C" fn geom_scale_index_16(value: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_grid_row_offset(x: i32, y: i32) -> i32 {
     grid_row_offset(x, y)
+}
+
+/// WAT 6330: offset baris grid dengan basis 2248.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_grid_row_offset_2248(x: i32, y: i32) -> i32 {
+    grid_row_offset_2248(x, y)
+}
+
+/// WAT 3655: `fallback` bila `value < 0`, selain itu `value`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_non_negative_or(value: i32, fallback: i32) -> i32 {
+    non_negative_or(value, fallback)
+}
+
+/// WAT 3644: pilih `value` bila `<u 128`, lalu `extend8_s`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_select_small_byte(value: i32, fallback: i32) -> i32 {
+    select_small_byte(value, fallback)
+}
+
+/// WAT 3639: ASCII ke huruf besar.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_ascii_to_upper(value: i32) -> i32 {
+    ascii_to_upper(value)
+}
+
+/// WAT 3641: ASCII ke huruf kecil.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_ascii_to_lower(value: i32) -> i32 {
+    ascii_to_lower(value)
+}
+
+/// WAT 3652: ASCII ke huruf besar (varian `& 255`).
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_ascii_to_upper_masked(value: i32) -> i32 {
+    ascii_to_upper_masked(value)
+}
+
+/// WAT 3654: ASCII ke huruf kecil (varian `& 255`).
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_ascii_to_lower_masked(value: i32) -> i32 {
+    ascii_to_lower_masked(value)
+}
+
+/// WAT 3672: `min` unsigned dari `right - left` dan `limit`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_unsigned_span_min(left: i32, right: i32, limit: i32) -> i32 {
+    unsigned_span_min(left, right, limit)
+}
+
+/// WAT 2579: tukar dua byte rendah lalu `& 0xFFFF`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_swap_low_bytes(value: i32) -> i32 {
+    swap_low_bytes(value)
+}
+
+/// WAT 4048: xor berbasis `rotr` 16/8 dengan mask `0xFF00FF00`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_rotate_xor_mask(value: i32) -> i32 {
+    rotate_xor_mask(value)
 }
 
 /// WAT 6162: `out[0] = rec[16] - rec[8]`, `out[1] = rec[20] - rec[12]`.

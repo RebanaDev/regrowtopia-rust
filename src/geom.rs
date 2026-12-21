@@ -954,6 +954,94 @@ pub fn grid_row_offset(x: i32, y: i32) -> i32 {
     x.wrapping_add(y.wrapping_mul(300)).wrapping_add(580)
 }
 
+/// WAT `6330`: offset baris grid dengan basis `2248`.
+#[must_use]
+pub fn grid_row_offset_2248(x: i32, y: i32) -> i32 {
+    x.wrapping_add(y.wrapping_mul(300)).wrapping_add(2248)
+}
+
+/// WAT `3655`: `fallback` bila `value < 0`, selain itu `value`.
+#[must_use]
+pub fn non_negative_or(value: i32, fallback: i32) -> i32 {
+    if value < 0 { fallback } else { value }
+}
+
+/// WAT `3644`: `value` bila `<u 128`, selain itu `fallback`; lalu `extend8_s`.
+#[must_use]
+pub fn select_small_byte(value: i32, fallback: i32) -> i32 {
+    let chosen = if (value as u32) < 128 {
+        value
+    } else {
+        fallback
+    };
+    chosen as i8 as i32
+}
+
+/// WAT `3639`: huruf kecil ASCII diubah ke huruf besar (`& 95`).
+#[must_use]
+pub fn ascii_to_upper(value: i32) -> i32 {
+    if value.wrapping_sub(123) as u32 >= (-26i32) as u32 {
+        value & 95
+    } else {
+        value
+    }
+}
+
+/// WAT `3641`: huruf besar ASCII diubah ke huruf kecil (`| 32`).
+#[must_use]
+pub fn ascii_to_lower(value: i32) -> i32 {
+    if value.wrapping_sub(91) as u32 >= (-26i32) as u32 {
+        value | 32
+    } else {
+        value
+    }
+}
+
+/// WAT `3652`: varian `3639` dengan selisih di-`& 255` dan ambang `230`.
+#[must_use]
+pub fn ascii_to_upper_masked(value: i32) -> i32 {
+    if (value.wrapping_sub(123) & 255) as u32 >= 230 {
+        value & 95
+    } else {
+        value
+    }
+}
+
+/// WAT `3654`: varian `3641` dengan selisih di-`& 255` dan ambang `230`.
+#[must_use]
+pub fn ascii_to_lower_masked(value: i32) -> i32 {
+    if (value.wrapping_sub(91) & 255) as u32 >= 230 {
+        value | 32
+    } else {
+        value
+    }
+}
+
+/// WAT `3672`: `min` unsigned dari `right - left` dan `limit`.
+#[must_use]
+pub fn unsigned_span_min(left: i32, right: i32, limit: i32) -> i32 {
+    let span = right.wrapping_sub(left);
+    if (span as u32) < limit as u32 {
+        span
+    } else {
+        limit
+    }
+}
+
+/// WAT `2579`: tukar dua byte rendah lalu `& 0xFFFF`.
+#[must_use]
+pub fn swap_low_bytes(value: i32) -> i32 {
+    (value.wrapping_shl(8) | ((value as u32) >> 8) as i32) & 0xffff
+}
+
+/// WAT `4048`: xor berbasis `rotr` 16/8 dengan mask `0xFF00FF00`.
+#[must_use]
+pub fn rotate_xor_mask(value: i32) -> i32 {
+    let a = value ^ value.rotate_right(16);
+    let b = (a & (-16_711_936)) >> 8;
+    b ^ value.rotate_right(8)
+}
+
 /// WAT `6162`: selisih dua pasangan field record 24 byte.
 ///
 /// `out[0] = rec[20] - rec[12]` (offset 4), `out[1] = rec[16] - rec[8]`
@@ -1632,6 +1720,40 @@ mod tests {
         for (x, y, want) in [(0, 0, 580), (1, 2, 1181), (3, 5, 2083)] {
             assert_eq!(grid_row_offset(x, y), want, "5971({x},{y})");
         }
+    }
+
+    #[test]
+    fn int_select_helpers_match_wat() {
+        // Referensi dari harness wat2wasm+node: WAT 3655,3644,3639,3641,3652,3654,3672,2579,4048,6330.
+        assert_eq!(non_negative_or(1, 2), 1);
+        assert_eq!(non_negative_or(-3, 9), 9);
+        assert_eq!(non_negative_or(0, -1), 0);
+        assert_eq!(select_small_byte(5, 200), 5);
+        assert_eq!(select_small_byte(-1, 100), 100);
+        for (value, want) in [(65, 65), (97, 65), (95, 95), (123, 123), (200, 200)] {
+            assert_eq!(ascii_to_upper(value), want, "3639({value})");
+            assert_eq!(ascii_to_upper_masked(value), want, "3652({value})");
+        }
+        for (value, want) in [(65, 97), (97, 97), (91, 91), (123, 123), (200, 200)] {
+            assert_eq!(ascii_to_lower(value), want, "3641({value})");
+            assert_eq!(ascii_to_lower_masked(value), want, "3654({value})");
+        }
+        assert_eq!(unsigned_span_min(3, 10, 7), 7);
+        assert_eq!(unsigned_span_min(10, 3, 7), 7);
+        assert_eq!(unsigned_span_min(5, 5, 2), 0);
+        assert_eq!(unsigned_span_min(0, 4, 6), 4);
+        assert_eq!(swap_low_bytes(0), 0);
+        assert_eq!(swap_low_bytes(1), 256);
+        assert_eq!(swap_low_bytes(258), 513);
+        assert_eq!(swap_low_bytes(0x1234), 0x3412);
+        assert_eq!(swap_low_bytes(0xffff), 0xffff);
+        assert_eq!(rotate_xor_mask(0) as u32, 0);
+        assert_eq!(rotate_xor_mask(1) as u32, 16_777_216);
+        assert_eq!(rotate_xor_mask(0x1234_5678) as u32, 2_018_915_346);
+        assert_eq!(rotate_xor_mask(-1) as u32, u32::MAX);
+        assert_eq!(grid_row_offset_2248(0, 0), 2248);
+        assert_eq!(grid_row_offset_2248(1, 2), 2849);
+        assert_eq!(grid_row_offset_2248(3, 5), 3751);
     }
 
     #[test]

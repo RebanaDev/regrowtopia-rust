@@ -116,6 +116,16 @@ const expected = [
   "geom_is_power_of_two_or_zero",
   "geom_scale_index_16",
   "geom_grid_row_offset",
+  "geom_grid_row_offset_2248",
+  "geom_non_negative_or",
+  "geom_select_small_byte",
+  "geom_ascii_to_upper",
+  "geom_ascii_to_lower",
+  "geom_ascii_to_upper_masked",
+  "geom_ascii_to_lower_masked",
+  "geom_unsigned_span_min",
+  "geom_swap_low_bytes",
+  "geom_rotate_xor_mask",
   "geom_rect_overlaps",
   "geom_rect_translate",
   "geom_rect_translate_scalars",
@@ -908,6 +918,31 @@ assert.equal(wasmExports.geom_scale_index_16(5), 334128);
 assert.equal(wasmExports.geom_grid_row_offset(0, 0), 580);
 assert.equal(wasmExports.geom_grid_row_offset(1, 2), 1181);
 assert.equal(wasmExports.geom_grid_row_offset(3, 5), 2083);
+assert.equal(wasmExports.geom_grid_row_offset_2248(0, 0), 2248);
+assert.equal(wasmExports.geom_grid_row_offset_2248(1, 2), 2849);
+assert.equal(wasmExports.geom_grid_row_offset_2248(3, 5), 3751);
+assert.equal(wasmExports.geom_non_negative_or(1, 2), 1);
+assert.equal(wasmExports.geom_non_negative_or(-3, 9), 9);
+assert.equal(wasmExports.geom_non_negative_or(0, -1), 0);
+assert.equal(wasmExports.geom_select_small_byte(5, 200), 5);
+assert.equal(wasmExports.geom_select_small_byte(-1, 100), 100);
+assert.equal(wasmExports.geom_ascii_to_upper(97), 65);
+assert.equal(wasmExports.geom_ascii_to_upper(95), 95);
+assert.equal(wasmExports.geom_ascii_to_upper(123), 123);
+assert.equal(wasmExports.geom_ascii_to_upper_masked(97), 65);
+assert.equal(wasmExports.geom_ascii_to_upper_masked(95), 95);
+assert.equal(wasmExports.geom_ascii_to_lower(65), 97);
+assert.equal(wasmExports.geom_ascii_to_lower(91), 91);
+assert.equal(wasmExports.geom_ascii_to_lower_masked(65), 97);
+assert.equal(wasmExports.geom_ascii_to_lower_masked(91), 91);
+assert.equal(wasmExports.geom_unsigned_span_min(3, 10, 7), 7);
+assert.equal(wasmExports.geom_unsigned_span_min(10, 3, 7), 7);
+assert.equal(wasmExports.geom_unsigned_span_min(5, 5, 2), 0);
+assert.equal(wasmExports.geom_swap_low_bytes(1), 256);
+assert.equal(wasmExports.geom_swap_low_bytes(0x1234), 0x3412);
+assert.equal(wasmExports.geom_rotate_xor_mask(1) >>> 0, 16777216);
+assert.equal(wasmExports.geom_rotate_xor_mask(0x12345678) >>> 0, 2018915346);
+assert.equal(wasmExports.geom_rotate_xor_mask(-1) >>> 0, 4294967295);
 
 // WAT 6162: selisih field record 24 byte ditulis ke area kerja.
 {
