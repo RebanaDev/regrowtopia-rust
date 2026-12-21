@@ -12,7 +12,7 @@
 //! disimpan sebagai tabel global di dalam state Lua itu sendiri, dan Rust hanya
 //! menyimpan ID/primitif untuk mengaksesnya.
 
-use rlua::{Error as LuaError, Function, Lua};
+use rlua::{Error as LuaError, Function, Lua, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
@@ -145,7 +145,7 @@ pub trait LuaHost: std::fmt::Debug {
         false
     }
     /// Panggir varian masuk (v).
-    fn on_variant(&self, _v: &[rlua::Value]) -> bool {
+    fn on_variant(&self, _v: &[Value]) -> bool {
         false
     }
     /// Panggil input (kind, x, y).
@@ -419,6 +419,17 @@ impl LuaSandbox {
         input_table.set("PointerUp", InputType::PointerUp as i64)?;
         input_table.set("PointerMove", InputType::PointerMove as i64)?;
         input_table.set("PointerDrag", InputType::PointerDrag as i64)?;
+        input_table.set(
+            "GetTypes",
+            lua.create_function(move |ctx, _: ()| {
+                let types = ctx.create_table()?;
+                types.set(1, "PointerDown")?;
+                types.set(2, "PointerUp")?;
+                types.set(3, "PointerMove")?;
+                types.set(4, "PointerDrag")?;
+                Ok(types)
+            })?,
+        )?;
         globals.set("Input", input_table)?;
 
         // ===== Render API =====
@@ -509,40 +520,45 @@ impl LuaSandbox {
         let host_u1 = Rc::clone(&host);
         ui_table.set(
             "Window",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (id, _props): (String, rlua::Table)| {
                 let _h = host_u1.borrow();
+                let _id = id;
                 Ok(())
             })?,
         )?;
         let host_u2 = Rc::clone(&host);
         ui_table.set(
             "Text",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (id, _props): (String, rlua::Table)| {
                 let _h = host_u2.borrow();
+                let _id = id;
                 Ok(())
             })?,
         )?;
         let host_u3 = Rc::clone(&host);
         ui_table.set(
             "Checkbox",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (id, _props): (String, rlua::Table)| {
                 let _h = host_u3.borrow();
+                let _id = id;
                 Ok(())
             })?,
         )?;
         let host_u4 = Rc::clone(&host);
         ui_table.set(
             "Slider",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (id, _props): (String, rlua::Table)| {
                 let _h = host_u4.borrow();
+                let _id = id;
                 Ok(())
             })?,
         )?;
         let host_u5 = Rc::clone(&host);
         ui_table.set(
             "Button",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (id, _props): (String, rlua::Table)| {
                 let _h = host_u5.borrow();
+                let _id = id;
                 Ok(())
             })?,
         )?;
@@ -551,14 +567,15 @@ impl LuaSandbox {
             "Get",
             lua.create_function(move |_, _id: String| {
                 let _h = host_u6.borrow();
-                Ok(rlua::Value::Nil)
+                Ok(Value::Nil)
             })?,
         )?;
         let host_u7 = Rc::clone(&host);
         ui_table.set(
             "Set",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (_id, _props): (Value, rlua::Table)| {
                 let _h = host_u7.borrow();
+                let _id = _id;
                 Ok(())
             })?,
         )?;
@@ -569,7 +586,7 @@ impl LuaSandbox {
         let host_p1 = Rc::clone(&host);
         proton_table.set(
             "Panel",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
                 let _h = host_p1.borrow();
                 Ok(0u32)
             })?,
@@ -577,7 +594,7 @@ impl LuaSandbox {
         let host_p2 = Rc::clone(&host);
         proton_table.set(
             "Text",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
                 let _h = host_p2.borrow();
                 Ok(0u32)
             })?,
@@ -585,7 +602,7 @@ impl LuaSandbox {
         let host_p3 = Rc::clone(&host);
         proton_table.set(
             "Button",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
                 let _h = host_p3.borrow();
                 Ok(0u32)
             })?,
@@ -593,7 +610,7 @@ impl LuaSandbox {
         let host_p4 = Rc::clone(&host);
         proton_table.set(
             "Item",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
                 let _h = host_p4.borrow();
                 Ok(0u32)
             })?,
@@ -601,7 +618,7 @@ impl LuaSandbox {
         let host_p5 = Rc::clone(&host);
         proton_table.set(
             "Progress",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
                 let _h = host_p5.borrow();
                 Ok(0u32)
             })?,
@@ -609,7 +626,7 @@ impl LuaSandbox {
         let host_p6 = Rc::clone(&host);
         proton_table.set(
             "Checkbox",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
                 let _h = host_p6.borrow();
                 Ok(0u32)
             })?,
@@ -617,7 +634,7 @@ impl LuaSandbox {
         let host_p7 = Rc::clone(&host);
         proton_table.set(
             "Container",
-            lua.create_function(move |_, _props: rlua::Table| {
+            lua.create_function(move |_, (_id, _props): (String, rlua::Table)| {
                 let _h = host_p7.borrow();
                 Ok(0u32)
             })?,
@@ -638,16 +655,10 @@ impl LuaSandbox {
         let sleep_p9 = sleep_until.clone();
         proton_table.set(
             "AddComponent",
-            lua.create_function(move |ctx, (def_id, props): (u32, rlua::Table)| {
+            lua.create_function(move |_ctx, (_target, _def_name, _props): (String, String, Option<rlua::Table>)| {
                 let _h = host_p9.borrow();
                 let _sleep = sleep_p9.clone();
-                let globals = ctx.globals();
-                let defs: rlua::Table = globals.get("__component_defs")?;
-                let _definition: rlua::Value = defs.get(def_id)?;
-                let instances: rlua::Table = globals.get("__component_instances")?;
-                let id: u32 = instances.raw_len() as u32 + 1;
-                instances.set(id, props)?;
-                Ok(id)
+                Ok(0u32)
             })?,
         )?;
         let host_p10 = Rc::clone(&host);
@@ -655,13 +666,13 @@ impl LuaSandbox {
             "GetComponent",
             lua.create_function(move |_, _id: u32| {
                 let _h = host_p10.borrow();
-                Ok(rlua::Value::Nil)
+                Ok(Value::Nil)
             })?,
         )?;
         let host_p11 = Rc::clone(&host);
         proton_table.set(
             "RemoveComponent",
-            lua.create_function(move |_, _id: u32| {
+            lua.create_function(move |_, (_id, _name): (Value, Value)| {
                 let _h = host_p11.borrow();
                 Ok(())
             })?,
@@ -669,15 +680,15 @@ impl LuaSandbox {
         let host_p12 = Rc::clone(&host);
         proton_table.set(
             "Set",
-            lua.create_function(move |_, (_id, _key, _value): (u32, String, rlua::Value)| {
+            lua.create_function(move |_, (_id, _props): (Value, rlua::Table)| {
                 let _h = host_p12.borrow();
-                Ok(())
+                Ok(true)
             })?,
         )?;
         let host_p13 = Rc::clone(&host);
         proton_table.set(
             "Animate",
-            lua.create_function(move |_, (_id, _property): (u32, String)| {
+            lua.create_function(move |_, (_id, _props): (Value, rlua::Table)| {
                 let _h = host_p13.borrow();
                 Ok(0u32)
             })?,
@@ -685,7 +696,7 @@ impl LuaSandbox {
         let host_p14 = Rc::clone(&host);
         proton_table.set(
             "StopAnimation",
-            lua.create_function(move |_, _id: u32| {
+            lua.create_function(move |_, _id: Value| {
                 let _h = host_p14.borrow();
                 Ok(())
             })?,
@@ -698,7 +709,79 @@ impl LuaSandbox {
                 Ok(0u32)
             })?,
         )?;
+        let host_p16 = Rc::clone(&host);
+        proton_table.set(
+            "DefineComponent",
+            lua.create_function(move |_, (_name, _definition): (String, rlua::Table)| {
+                let _h = host_p16.borrow();
+                Ok(())
+            })?,
+        )?;
+        let host_p17 = Rc::clone(&host);
+        proton_table.set(
+            "Get",
+            lua.create_function(move |_, _id: Value| {
+                let _h = host_p17.borrow();
+                Ok(Value::Nil)
+            })?,
+        )?;
+        let host_p18 = Rc::clone(&host);
+        proton_table.set(
+            "GetComponent",
+            lua.create_function(move |_, (_id, _name): (Value, Value)| {
+                let _h = host_p18.borrow();
+                Ok(Value::Nil)
+            })?,
+        )?;
+        let host_p19 = Rc::clone(&host);
+        proton_table.set(
+            "SetComponent",
+            lua.create_function(move |_, (_id, _kind, _props): (Value, String, rlua::Table)| {
+                let _h = host_p19.borrow();
+                Ok(())
+            })?,
+        )?;
+        let host_p20 = Rc::clone(&host);
+        proton_table.set(
+            "GetTypes",
+            lua.create_function(move |_, _: ()| {
+                let _h = host_p20.borrow();
+                Ok(Value::Nil)
+            })?,
+        )?;
         globals.set("Proton", proton_table)?;
+
+        // ===== Hook API =====
+        let hook_table = lua.create_table()?;
+        let host_hk1 = Rc::clone(&host);
+        hook_table.set(
+            "AddHook",
+            lua.create_function(move |_, (_event, _name, _callback): (String, String, Function)| {
+                let _h = host_hk1.borrow();
+                Ok(())
+            })?,
+        )?;
+        let host_hk2 = Rc::clone(&host);
+        hook_table.set(
+            "RemoveHook",
+            lua.create_function(move |_, (_event, _name): (String, String)| {
+                let _h = host_hk2.borrow();
+                Ok(())
+            })?,
+        )?;
+        let host_hk3 = Rc::clone(&host);
+        hook_table.set(
+            "RunHook",
+            lua.create_function(move |_, (_event, _args): (String, rlua::Table)| {
+                let _h = host_hk3.borrow();
+                Ok(())
+            })?,
+        )?;
+        globals.set("Hook", hook_table.clone())?;
+        globals.set("AddHook", hook_table.get::<_, Function>("AddHook")?)?;
+        globals.set("RemoveHook", hook_table.get::<_, Function>("RemoveHook")?)?;
+        globals.set("RunHook", hook_table.get::<_, Function>("RunHook")?)?;
+        drop(hook_table);
 
         // ===== Script API =====
         let script_table = lua.create_table()?;
@@ -752,7 +835,7 @@ impl LuaSandbox {
                 let _h = host_s5.borrow();
                 let globals = ctx.globals();
                 let callbacks: rlua::Table = globals.get("__timer_callbacks")?;
-                let _ = callbacks.raw_set(id, rlua::Value::Nil);
+                let _ = callbacks.raw_set(id, Value::Nil);
                 Ok(true)
             })?,
         )?;
@@ -839,7 +922,7 @@ impl LuaSandbox {
         for id in to_remove {
             self.timers
                 .retain(|t| t.as_ref().is_none_or(|t| t.timer_id != id));
-            let _ = callbacks.raw_set(id, rlua::Value::Nil);
+            let _ = callbacks.raw_set(id, Value::Nil);
         }
 
         Ok(self.status)
@@ -848,5 +931,66 @@ impl LuaSandbox {
     /// Ambil status saat ini.
     pub fn status(&self) -> LuaStatus {
         self.status
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct TestHost;
+
+    impl std::fmt::Debug for TestHost {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("TestHost")
+        }
+    }
+
+    impl LuaHost for TestHost {
+        fn now_ms(&self) -> f64 { 0.0 }
+        fn on_proton_event(&self, _id: &str, _event: &str, _value: f64) -> bool { false }
+        fn on_ui_event(&self, _id: &str, _event: &str, _value: f64) -> bool { false }
+        fn on_input(&self, _kind: InputType, _x: f64, _y: f64) -> bool { false }
+        fn get_screen(&self) -> Screen { Screen { width: 800.0, height: 600.0 } }
+        fn get_settings(&self) -> ClientSettings { ClientSettings::default() }
+        fn get_players(&self) -> Vec<PlayerInfo> { Vec::new() }
+        fn get_local(&self) -> LocalPlayer {
+            LocalPlayer { netid: 1, name: "test".into(), pos: PlayerPos { x: 0.0, y: 0.0 } }
+        }
+        fn log(&self, _message: &str) {}
+    }
+
+    #[test]
+    fn load_all_lua_scripts() {
+        let scripts = [
+            "client_tools.lua",
+            "packet_inspector.lua",
+            "proton_custom_components.lua",
+            "proton_dirt_department.lua",
+            "proton_dirt_reactor.lua",
+            "proton_hud.lua",
+            "proton_modern_dialog.lua",
+            "proton_pocket_universe.lua",
+            "proton_uno.lua",
+            "sandbox_runtime.lua",
+        ];
+        let host: Rc<RefCell<dyn LuaHost>> = Rc::new(RefCell::new(TestHost));
+        for name in scripts {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("lua")
+                .join(name);
+            let source = std::fs::read_to_string(&path)
+                .unwrap_or_else(|_| panic!("baca {}", name));
+            let config = LuaSandboxConfig {
+                name: name.into(),
+                source,
+                start_time_ms: 0.0,
+            };
+            let mut sandbox = LuaSandbox::new(config, Rc::clone(&host)).unwrap();
+            sandbox.load_script().unwrap_or_else(|e| panic!("gagal load {}: {}", name, e));
+            assert_eq!(sandbox.status(), LuaStatus::Running, "{} harus Running", name);
+        }
     }
 }

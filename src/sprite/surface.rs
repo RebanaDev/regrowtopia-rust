@@ -212,8 +212,7 @@ impl SurfaceTile {
         let bit_6 = self.flags & 64 != 0;
         item.reflection_class() == ReflectionClass::None
             && item.item_type != 16
-            && (item.byte_52 == 1
-                || matches!((self.extra_kind, bit_6), (4, false) | (9, true)))
+            && (item.byte_52 == 1 || matches!((self.extra_kind, bit_6), (4, false) | (9, true)))
     }
 }
 
@@ -420,22 +419,51 @@ mod tests {
     use super::*;
 
     fn item(byte_52: u8) -> SurfaceItem {
-        SurfaceItem { id: 1, item_type: 0, byte_5: 0, byte_52 }
+        SurfaceItem {
+            id: 1,
+            item_type: 0,
+            byte_5: 0,
+            byte_52,
+        }
     }
 
     #[test]
     fn first_blocking_row_ditemukan_di_byte_52() {
         let rows = [
-            ObstacleRow { foreground: 0, flags: 0, extra_kind: 0 },
-            ObstacleRow { foreground: 1, flags: 0, extra_kind: 0 },
-            ObstacleRow { foreground: 1, flags: 0, extra_kind: 0 },
+            ObstacleRow {
+                foreground: 0,
+                flags: 0,
+                extra_kind: 0,
+            },
+            ObstacleRow {
+                foreground: 1,
+                flags: 0,
+                extra_kind: 0,
+            },
+            ObstacleRow {
+                foreground: 1,
+                flags: 0,
+                extra_kind: 0,
+            },
         ];
         let found = first_blocking_row(&rows, 0, |id| (id == 1).then(|| item(0)));
         assert_eq!(found, rows.len() as u16);
         let rows = [
-            ObstacleRow { foreground: 0, flags: 0, extra_kind: 0 },
-            ObstacleRow { foreground: 1, flags: 0, extra_kind: 0 },
-            ObstacleRow { foreground: 1, flags: 0, extra_kind: 0 },
+            ObstacleRow {
+                foreground: 0,
+                flags: 0,
+                extra_kind: 0,
+            },
+            ObstacleRow {
+                foreground: 1,
+                flags: 0,
+                extra_kind: 0,
+            },
+            ObstacleRow {
+                foreground: 1,
+                flags: 0,
+                extra_kind: 0,
+            },
         ];
         let found = first_blocking_row(&rows, 0, |id| (id == 1).then(|| item(1)));
         assert_eq!(found, 1);
@@ -444,8 +472,16 @@ mod tests {
     #[test]
     fn first_blocking_row_ditemukan_via_flags() {
         let rows = [
-            ObstacleRow { foreground: 1, flags: 4, extra_kind: 0 },
-            ObstacleRow { foreground: 1, flags: 9, extra_kind: 0 },
+            ObstacleRow {
+                foreground: 1,
+                flags: 4,
+                extra_kind: 0,
+            },
+            ObstacleRow {
+                foreground: 1,
+                flags: 9,
+                extra_kind: 0,
+            },
         ];
         let found = first_blocking_row(&rows, 0, |id| (id == 1).then(|| item(0)));
         assert_eq!(found, 0);
@@ -456,9 +492,21 @@ mod tests {
     #[test]
     fn first_blocking_row_lewati_foreground_nol() {
         let rows = [
-            ObstacleRow { foreground: 0, flags: 4, extra_kind: 0 },
-            ObstacleRow { foreground: 0, flags: 9, extra_kind: 0 },
-            ObstacleRow { foreground: 1, flags: 0, extra_kind: 0 },
+            ObstacleRow {
+                foreground: 0,
+                flags: 4,
+                extra_kind: 0,
+            },
+            ObstacleRow {
+                foreground: 0,
+                flags: 9,
+                extra_kind: 0,
+            },
+            ObstacleRow {
+                foreground: 1,
+                flags: 0,
+                extra_kind: 0,
+            },
         ];
         let found = first_blocking_row(&rows, 0, |id| (id == 1).then(|| item(0)));
         assert_eq!(found, 3);
@@ -467,8 +515,16 @@ mod tests {
     #[test]
     fn first_blocking_row_dari_start_row() {
         let rows = [
-            ObstacleRow { foreground: 1, flags: 4, extra_kind: 0 },
-            ObstacleRow { foreground: 1, flags: 0, extra_kind: 0 },
+            ObstacleRow {
+                foreground: 1,
+                flags: 4,
+                extra_kind: 0,
+            },
+            ObstacleRow {
+                foreground: 1,
+                flags: 0,
+                extra_kind: 0,
+            },
         ];
         let found = first_blocking_row(&rows, 1, |id| (id == 1).then(|| item(0)));
         assert_eq!(found, 2);
@@ -478,9 +534,17 @@ mod tests {
     fn from_item_with_tile_cocok_tetap_wet_film() {
         let positions = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         let mask = [[0.0, 0.0]; 4];
-        let item = SurfaceItem { id: 7, item_type: 0, byte_5: 0, byte_52: 0 };
+        let item = SurfaceItem {
+            id: 7,
+            item_type: 0,
+            byte_5: 0,
+            byte_52: 0,
+        };
         let screen = [100.0, 100.0];
-        let wet = WetFilm { strength: 0.5, right_blocked: false };
+        let wet = WetFilm {
+            strength: 0.5,
+            right_blocked: false,
+        };
         let grid = [0, 0, 2, 2];
         let col = 1;
         let row = 0;
@@ -494,10 +558,18 @@ mod tests {
                 extra_kind: 0,
             })
         };
-        let item_at = |id| (id == 7).then_some(SurfaceItem { id: 7, item_type: 0, byte_5: 0, byte_52: 1 });
+        let item_at = |id| {
+            (id == 7).then_some(SurfaceItem {
+                id: 7,
+                item_type: 0,
+                byte_5: 0,
+                byte_52: 1,
+            })
+        };
         let quad = SurfaceQuad::from_item_with_tile(
             positions, mask, item, screen, 0.0, wet, grid, col, row, grid_width, tile_at, item_at,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(quad.kind, SurfaceKind::WetFilm);
         assert_eq!(quad.edge_flags, 1);
     }
@@ -506,9 +578,17 @@ mod tests {
     fn from_item_with_tile_tidak_cocok_tetap_wet_film() {
         let positions = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         let mask = [[0.0, 0.0]; 4];
-        let item = SurfaceItem { id: 7, item_type: 0, byte_5: 0, byte_52: 0 };
+        let item = SurfaceItem {
+            id: 7,
+            item_type: 0,
+            byte_5: 0,
+            byte_52: 0,
+        };
         let screen = [100.0, 100.0];
-        let wet = WetFilm { strength: 0.5, right_blocked: false };
+        let wet = WetFilm {
+            strength: 0.5,
+            right_blocked: false,
+        };
         let grid = [0, 0, 2, 2];
         let col = 1;
         let row = 0;
@@ -522,10 +602,18 @@ mod tests {
                 extra_kind: 0,
             })
         };
-        let item_at = |id| (id == 8).then_some(SurfaceItem { id: 8, item_type: 0, byte_5: 0, byte_52: 1 });
+        let item_at = |id| {
+            (id == 8).then_some(SurfaceItem {
+                id: 8,
+                item_type: 0,
+                byte_5: 0,
+                byte_52: 1,
+            })
+        };
         let quad = SurfaceQuad::from_item_with_tile(
             positions, mask, item, screen, 0.0, wet, grid, col, row, grid_width, tile_at, item_at,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(quad.kind, SurfaceKind::WetFilm);
         assert_eq!(quad.edge_flags, 3);
     }
