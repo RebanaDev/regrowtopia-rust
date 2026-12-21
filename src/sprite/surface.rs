@@ -118,7 +118,56 @@ impl SurfaceTile {
         };
         item_at(slot).map_or(ReflectionClass::None, SurfaceItem::reflection_class)
     }
+}
 
+/// Parameter untuk satu baris dalam pemindaian kolom penghalang WAT 1732.
+#[derive(Clone, Copy, Debug)]
+pub struct ObstacleRow {
+    pub foreground: u16,
+    pub flags: u16,
+    pub extra_kind: u32,
+}
+
+/// Pemindaian kolom penghalang WAT 1732.
+/// Memindai baris `start_row` hingga `row_count` dalam kolom, mencari
+/// baris pertama yang memuat tegel penghalang. Mengembalikan baris
+/// blokir, atau `row_count` jika tidak ada yang ditemukan.
+///
+/// `rows` berisi data tiap baris dalam kolom. `item_at` menyelesaikan ID
+/// foreground menjadi definisi item.
+#[must_use]
+pub fn first_blocking_row(
+    rows: &[ObstacleRow],
+    start_row: u16,
+    item_at: impl Fn(u16) -> Option<SurfaceItem>,
+) -> u16 {
+    let mut row = start_row;
+    let total = rows.len() as u16;
+    while row < total {
+        let Some(r) = rows.get(row as usize) else {
+            return total;
+        };
+        if r.foreground == 0 {
+            row += 1;
+            continue;
+        }
+        let Some(item) = item_at(r.foreground) else {
+            row += 1;
+            continue;
+        };
+        if item.byte_52 == 1 {
+            return row;
+        }
+        match r.flags.wrapping_sub(4) {
+            0 | 5 => return row,
+            _ => {}
+        }
+        row += 1;
+    }
+    total
+}
+
+impl SurfaceTile {
     /// Predikat tetangga film basah WAT 2717. Pemanggil memasok baris penghalang
     /// pertama yang biasanya dicari dan disimpan oleh WAT 1732.
     #[must_use]
@@ -136,7 +185,8 @@ impl SurfaceTile {
         let bit_6 = self.flags & 64 != 0;
         item.reflection_class() == ReflectionClass::None
             && item.item_type != 16
-            && (item.byte_52 == 1 || matches!((self.extra_kind, bit_6), (4, false) | (9, true)))
+            && (item.byte_52 == 1
+                || matches!((self.extra_kind, bit_6), (4, false) | (9, true)))
     }
 }
 
@@ -249,5 +299,65 @@ impl SurfaceQuad {
         });
         // Enam indeks di alamat 365240, dibaca oleh loop akhir WAT 4596.
         Some([0, 3, 2, 0, 2, 1].map(|i| corners[i]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(byte_52: u8) -> SurfaceItem {
+        SurfaceItem { id: 1, item_type: 0, byte_5: 0, byte_52 }
+    }
+
+    #[test]
+    fn first_blocking_row_ditemukan_di_byte_52() {
+        let rows = [
+            ObstacleRow { foreground: 0, flags: 0, extra_kind: 0 },
+            ObstacleRow { foreground: 1, flags: 0, extra_kind: 0 },
+            ObstacleRow { foreground: 1, flags: 0, extra_kind: 0 },
+        ];
+        let found = first_blocking_row(&rows, 0, |id| (id == 1).then(|| item(0)));
+        assert_eq!(found, rows.len() as u16);
+        let rows = [
+            ObstacleRow { foreground: 0, flags: 0, extra_kind: 0 },
+            ObstacleRow { foreground: 1, flags: 0, extra_kind: 0 },
+            ObstacleRow { foreground: 1, flags: 0, extra_kind: 0 },
+        ];
+        let found = first_blocking_row(&rows, 0, |id| (id == 1).then(|| item(1)));
+        assert_eq!(found, 1);
+    }
+
+    #[test]
+    fn first_blocking_row_ditemukan_via_flags() {
+        let rows = [
+            ObstacleRow { foreground: 1, flags: 4, extra_kind: 0 },
+            ObstacleRow { foreground: 1, flags: 9, extra_kind: 0 },
+        ];
+        let found = first_blocking_row(&rows, 0, |id| (id == 1).then(|| item(0)));
+        assert_eq!(found, 0);
+        let found = first_blocking_row(&rows, 1, |id| (id == 1).then(|| item(0)));
+        assert_eq!(found, 1);
+    }
+
+    #[test]
+    fn first_blocking_row_lewati_foreground_nol() {
+        let rows = [
+            ObstacleRow { foreground: 0, flags: 4, extra_kind: 0 },
+            ObstacleRow { foreground: 0, flags: 9, extra_kind: 0 },
+            ObstacleRow { foreground: 1, flags: 0, extra_kind: 0 },
+        ];
+        let found = first_blocking_row(&rows, 0, |id| (id == 1).then(|| item(0)));
+        assert_eq!(found, 3);
+    }
+
+    #[test]
+    fn first_blocking_row_dari_start_row() {
+        let rows = [
+            ObstacleRow { foreground: 1, flags: 4, extra_kind: 0 },
+            ObstacleRow { foreground: 1, flags: 0, extra_kind: 0 },
+        ];
+        let found = first_blocking_row(&rows, 1, |id| (id == 1).then(|| item(0)));
+        assert_eq!(found, 2);
     }
 }

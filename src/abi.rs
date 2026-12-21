@@ -217,6 +217,33 @@ pub extern "C" fn geom_surface_wet_neighbor(
     )
 }
 
+/// Pemindaian kolom penghalang WAT 1732 untuk tegel yang menunjuk tile.
+/// `rows` adalah slice data baris yang dimulai di `rows_ptr` dengan panjang
+/// `rows_len` elemen (tiap elemen 8 byte: foreground u16, flags u16,
+/// extra_kind u32). `start_row` adalah baris awal pemindaian. `item_slot`,
+/// `item_id`, `attributes` digunakan untuk menentukan definisi foreground.
+/// Kembalikan indeks baris blokir pertama, atau `rows_len` jika tidak ada.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_surface_first_blocking_row(
+    rows_ptr: usize,
+    rows_len: u32,
+    start_row: u16,
+    item_slot: u32,
+    item_id: u32,
+    attributes: u32,
+) -> u16 {
+    use crate::sprite::surface::ObstacleRow;
+    let len = rows_len as usize;
+    let slice = unsafe {
+        std::slice::from_raw_parts(rows_ptr as *const ObstacleRow, len)
+    };
+    crate::sprite::surface::first_blocking_row(
+        slice,
+        start_row,
+        move |slot| (u32::from(slot) == item_slot).then(|| surface_item(item_id, attributes)),
+    )
+}
+
 /// Klasifikasikan item dan tulis simpul rekaman tanpa tile ke area kerja.
 /// `attributes` memuat tipe item, byte 5, lalu byte 52 dari bit rendah.
 #[unsafe(no_mangle)]
