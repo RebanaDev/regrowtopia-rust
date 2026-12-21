@@ -163,6 +163,93 @@ pub extern "C" fn geom_surface_mirror_vertices(
     )
 }
 
+// Tiga byte atribut item dipadatkan agar ABI pengujian tetap kecil.
+fn surface_item(id: u32, attributes: u32) -> crate::sprite::surface::SurfaceItem {
+    crate::sprite::surface::SurfaceItem {
+        id,
+        item_type: attributes as u8,
+        byte_5: (attributes >> 8) as u8,
+        byte_52: (attributes >> 16) as u8,
+    }
+}
+
+fn surface_tile(ids: u32, flags: u16, extra_kind: u32) -> crate::sprite::surface::SurfaceTile {
+    crate::sprite::surface::SurfaceTile {
+        foreground: ids as u16,
+        background: (ids >> 16) as u16,
+        flags,
+        extra_kind,
+    }
+}
+
+/// Kelas WAT 809. `ids` memuat foreground pada 16 bit rendah dan background
+/// pada 16 bit tinggi. Hanya `item_slot` yang memiliki definisi dalam lookup ini.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_surface_tile_class(
+    ids: u32,
+    flags: u16,
+    item_slot: u32,
+    item_id: u32,
+    attributes: u32,
+) -> u32 {
+    surface_tile(ids, flags, 0).reflection_class(|slot| {
+        (u32::from(slot) == item_slot).then(|| surface_item(item_id, attributes))
+    }) as u32
+}
+
+/// Predikat WAT 2717 setelah baris penghalang pertama diketahui.
+/// `has_item` menunjukkan ketersediaan definisi foreground.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_surface_wet_neighbor(
+    foreground: u16,
+    flags: u16,
+    extra_kind: u32,
+    at_first_blocking_row: u32,
+    has_item: u32,
+    item_id: u32,
+    attributes: u32,
+) -> u32 {
+    u32::from(
+        surface_tile(u32::from(foreground), flags, extra_kind)
+            .blocks_wet_film_edge(at_first_blocking_row != 0, |_| {
+                (has_item != 0).then(|| surface_item(item_id, attributes))
+            }),
+    )
+}
+
+/// Klasifikasikan item dan tulis simpul rekaman tanpa tile ke area kerja.
+/// `attributes` memuat tipe item, byte 5, lalu byte 52 dari bit rendah.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_surface_item_vertices(
+    item_id: u32,
+    attributes: u32,
+    width: f32,
+    height: f32,
+    observer_x: f32,
+    wet_strength: f32,
+    right_blocked: u32,
+) -> u32 {
+    use crate::sprite::surface::{SurfaceQuad, WetFilm};
+
+    let (positions, mask_uv, _) = read_surface_inputs();
+    let screen = [width, height];
+    let wet = WetFilm {
+        strength: wet_strength,
+        right_blocked: right_blocked != 0,
+    };
+    let Some(quad) = SurfaceQuad::from_item_without_tile(
+        positions,
+        mask_uv,
+        surface_item(item_id, attributes),
+        screen,
+        observer_x,
+        wet,
+    ) else {
+        return 0;
+    };
+    write_surface_quad(quad, screen)
+}
+
 fn write_surface(
     screen: [f32; 2],
     kind: crate::sprite::surface::SurfaceKind,
@@ -172,15 +259,7 @@ fn write_surface(
 ) -> u32 {
     use crate::sprite::surface::SurfaceQuad;
 
-    let ptr = (&raw mut SURFACE_WORKSPACE).cast::<f32>();
-    // SAFETY: Area kerja tetap dan sejajar; tidak ada panggilan host/reentransi.
-    let (positions, mask_uv, material_offsets) = unsafe {
-        (
-            ptr.cast::<[[f32; 2]; 4]>().read(),
-            ptr.add(8).cast::<[[f32; 2]; 4]>().read(),
-            ptr.add(16).cast::<[f32; 4]>().read(),
-        )
-    };
+    let (positions, mask_uv, material_offsets) = read_surface_inputs();
     let quad = SurfaceQuad {
         positions,
         mask_uv,
@@ -195,9 +274,28 @@ fn write_surface(
         Some(observer_x) => quad.with_mirror_axis(screen[0], observer_x),
         None => quad,
     };
+    write_surface_quad(quad, screen)
+}
+
+type SurfaceCorners = [[f32; 2]; 4];
+
+fn read_surface_inputs() -> (SurfaceCorners, SurfaceCorners, [f32; 4]) {
+    let ptr = (&raw mut SURFACE_WORKSPACE).cast::<f32>();
+    // SAFETY: Area kerja tetap dan sejajar; tidak ada panggilan host/reentransi.
+    unsafe {
+        (
+            ptr.cast::<SurfaceCorners>().read(),
+            ptr.add(8).cast::<SurfaceCorners>().read(),
+            ptr.add(16).cast::<[f32; 4]>().read(),
+        )
+    }
+}
+
+fn write_surface_quad(quad: crate::sprite::surface::SurfaceQuad, screen: [f32; 2]) -> u32 {
     let Some(vertices) = quad.vertices(screen) else {
         return 0;
     };
+    let ptr = (&raw mut SURFACE_WORKSPACE).cast::<f32>();
     // SAFETY: Keluaran mengisi tepat 66 f32 setelah 20 f32 masukan.
     unsafe { ptr.add(20).cast::<[[f32; 11]; 6]>().write(vertices) };
     6
