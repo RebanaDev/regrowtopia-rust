@@ -602,11 +602,18 @@ with sync_playwright() as playwright:
                                 gl.texParameteri(gl.TEXTURE_2D, p, gl.NEAREST);
                         }
                         image(occlusion, 1, ch, alpha([255, 255, 128, 128, 0, 0, 0, 0]));
+                        const { exports: geometry } = new WebAssembly.Instance(module, {
+                            sprite_webgl: { dispatch() { throw new Error('Geometri tidak boleh memanggil GL'); } },
+                        });
                         const quad = (kind, y, z, p, flags, reverse = false) => {
-                            const data = [];
-                            for (const [s, t] of [[0, 0], [0, 1], [1, 1], [0, 0], [1, 1], [1, 0]])
-                                data.push(s, t, s, t, kind, y, z, p, reverse ? 1-s : s, t, flags);
-                            return data;
+                            const ptr = geometry.geom_surface_workspace();
+                            const workspace = new Float32Array(geometry.memory.buffer, ptr, 86);
+                            workspace.set([0, 0, cw, 0, cw, ch, 0, ch]);
+                            workspace.set(reverse ? [1, 0, 0, 0, 0, 1, 1, 1] : [0, 0, 1, 0, 1, 1, 0, 1], 8);
+                            workspace.fill(0, 16, 20);
+                            check(geometry.geom_surface_vertices(kind, cw, ch, y, z, p, flags) === 6,
+                                `${api}: geometri permukaan Rust`);
+                            return workspace.slice(20);
                         };
                         const vertices = new Float32Array([
                             ...quad(3, 0.48, 0.28, 4, 0), ...quad(2, 0.57, 0.16, 15 + 16 + 128 + 256, 15 + 32),

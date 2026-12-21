@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, num::NonZeroU32};
 
 pub mod gpu;
+pub mod surface;
 
 /// Masukan geometri; ukuran sel sprite (f32) berbeda dari ukuran gambar (i32)
 /// yang dipakai untuk menormalkan koordinat pada tekstur penyimpanan.

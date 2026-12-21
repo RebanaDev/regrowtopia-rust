@@ -106,6 +106,103 @@ pub extern "C" fn geom_sprite_atlas_uv_pixels(
     unsafe { out.write_unaligned(bounds) }
 }
 
+// Masukan 20 f32 (XY, UV mask, offset Y), diikuti keluaran 66 f32.
+static mut SURFACE_WORKSPACE: [f32; 86] = [0.0; 86];
+
+/// Alamat area kerja sinkron quad permukaan (344 byte).
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_surface_workspace() -> usize {
+    (&raw mut SURFACE_WORKSPACE).addr()
+}
+
+/// Baca 4 XY, 4 UV mask, dan 4 offset Y dari awal area kerja.
+/// Jika berhasil, tulis 6 simpul mulai byte 80 dan kembalikan 6;
+/// kembalikan 0 tanpa menulis untuk jenis atau ukuran layar yang tidak sesuai.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_surface_vertices(
+    kind: u32,
+    width: f32,
+    height: f32,
+    material_base: f32,
+    material_z: f32,
+    material_w: f32,
+    edge_flags: u32,
+) -> u32 {
+    use crate::sprite::surface::SurfaceKind;
+
+    let kind = match kind {
+        2 => SurfaceKind::Ice,
+        3 => SurfaceKind::Reflective,
+        4 => SurfaceKind::Mirror,
+        6 => SurfaceKind::WetFilm,
+        _ => return 0,
+    };
+    write_surface(
+        [width, height],
+        kind,
+        [material_base, material_z, material_w],
+        edge_flags,
+        None,
+    )
+}
+
+/// Jalur geometri cermin; XY dan UV mask memakai area kerja yang sama.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_surface_mirror_vertices(
+    width: f32,
+    height: f32,
+    observer_x: f32,
+    material_z: f32,
+) -> u32 {
+    write_surface(
+        [width, height],
+        crate::sprite::surface::SurfaceKind::Mirror,
+        [0.0, material_z, 0.0],
+        0,
+        Some(observer_x),
+    )
+}
+
+fn write_surface(
+    screen: [f32; 2],
+    kind: crate::sprite::surface::SurfaceKind,
+    [material_base, material_z, material_w]: [f32; 3],
+    edge_flags: u32,
+    mirror_observer_x: Option<f32>,
+) -> u32 {
+    use crate::sprite::surface::SurfaceQuad;
+
+    let ptr = (&raw mut SURFACE_WORKSPACE).cast::<f32>();
+    // SAFETY: Area kerja tetap dan sejajar; tidak ada panggilan host/reentransi.
+    let (positions, mask_uv, material_offsets) = unsafe {
+        (
+            ptr.cast::<[[f32; 2]; 4]>().read(),
+            ptr.add(8).cast::<[[f32; 2]; 4]>().read(),
+            ptr.add(16).cast::<[f32; 4]>().read(),
+        )
+    };
+    let quad = SurfaceQuad {
+        positions,
+        mask_uv,
+        material_base,
+        material_offsets,
+        material_z,
+        material_w,
+        edge_flags,
+        kind,
+    };
+    let quad = match mirror_observer_x {
+        Some(observer_x) => quad.with_mirror_axis(screen[0], observer_x),
+        None => quad,
+    };
+    let Some(vertices) = quad.vertices(screen) else {
+        return 0;
+    };
+    // SAFETY: Keluaran mengisi tepat 66 f32 setelah 20 f32 masukan.
+    unsafe { ptr.add(20).cast::<[[f32; 11]; 6]>().write(vertices) };
+    6
+}
+
 const SPRITE_QUAD_CAPACITY: usize = 80;
 static mut SPRITE_QUAD_BUFFER: [u8; SPRITE_QUAD_CAPACITY] = [0; SPRITE_QUAD_CAPACITY];
 

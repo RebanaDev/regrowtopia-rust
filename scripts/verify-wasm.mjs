@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { verifySurfaceWat } from "./verify-surface-wat.mjs";
 
 const wasmPath = "target/wasm32-unknown-unknown/release/regrowtopia_rust.wasm";
 const wasm = await WebAssembly.instantiate(readFileSync(wasmPath));
@@ -874,6 +875,7 @@ for (const [, name, , divisor] of quantizationFunctions) {
 if (process.argv[2] === "--original-wat") {
   assert.ok(process.argv[3], "jalur WAT asli diperlukan");
   const originalWat = readFileSync(process.argv[3], "utf8");
+  await verifySurfaceWat(originalWat, wasmExports);
   // Exercise the Rust flush API without adding test exports to the release WASM.
   execFileSync("cargo", ["test", "--locked", "--lib",
     "sprite::flush_diff::wat_470_mode_0_trace_matches_rust", "--",
