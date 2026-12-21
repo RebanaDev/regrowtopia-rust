@@ -10,6 +10,7 @@ pub mod color;
 pub mod geom;
 pub mod mat4;
 pub mod sprite;
+mod trig_reduce;
 pub mod uno;
 
 #[cfg(target_arch = "wasm32")]

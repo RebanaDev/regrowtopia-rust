@@ -53,6 +53,7 @@ const [spriteAtlasId, spriteAtlasName] = [455, "geom_sprite_atlas_uv_pixels"];
 const spriteQuadName = "geom_sprite_atlas_unrotated_quad";
 const snappedQuadName = "geom_sprite_atlas_unrotated_snapped_quad";
 const rotatedQuadName = "geom_sprite_atlas_rotated_quad";
+const angleQuadName = "geom_sprite_atlas_angle_quad";
 const spriteQuadBufferName = "geom_sprite_atlas_quad_buffer";
 const [tileBoundsId, tileBoundsName] = [1099, "geom_tile_set_grid_bounds"];
 const [tileAnchorId, tileAnchorName] = [1725, "geom_tile_render_anchor"];
@@ -193,6 +194,8 @@ const runSpriteQuad = (dst, args) => wasmExports[spriteQuadName](spriteQuadBase 
 const runSnappedQuad = (dst, args, grid) => wasmExports[snappedQuadName](spriteQuadBase + dst, ...args, ...grid);
 const runRotatedQuad = (dst, args, rotation, snap, grid) =>
   wasmExports[rotatedQuadName](spriteQuadBase + dst, ...args, ...rotation, Number(snap), ...grid);
+const runAngleQuad = (dst, args, angle, snap, grid) =>
+  wasmExports[angleQuadName](spriteQuadBase + dst, ...args, ...angle, Number(snap), ...grid);
 {
   const fixtures = [
     [1, spriteQuadArgs, [68, 56, 132, 64], [95 / 256, 79 / 128, 65 / 256, 65 / 128]],
@@ -282,6 +285,25 @@ const runRotatedQuad = (dst, args, rotation, snap, grid) =>
     assert.deepEqual(spriteQuadBytes, expected, rotatedQuadName);
   }
   console.log(`OK: ${rotatedQuadName}, ${fixtures.length} fixture quad, 1 tanpa penulisan, dan 4 trap ABI.`);
+}
+{
+  const args = [0, 0, 1, 1, 4, 2, 0, 0, 0, 0, 4, 2, 4, 2, 0];
+  const grid = [1, 1, 1, 1];
+  spriteQuadBytes.fill(0xa5);
+  assert.equal(runSpriteQuad(1, args), 1);
+  const expected = spriteQuadBytes.slice();
+  for (const zero of [0, -0]) {
+    assert.equal(runAngleQuad(1, args, [Infinity, NaN, zero], false, grid), 1);
+    assert.deepEqual(spriteQuadBytes, expected, angleQuadName);
+  }
+  assert.equal(runAngleQuad(1, args, [0, 0, 90], false, grid), 1);
+  const view = new DataView(spriteQuadBytes.buffer, spriteQuadBytes.byteOffset, 80);
+  [[0, 0], [0, 4], [-2, 4], [-2, 0]].forEach(([x, y], i) => {
+    assert.ok(Math.abs(view.getFloat32(1 + i * 16, true) - x) < 1e-6, angleQuadName);
+    assert.ok(Math.abs(view.getFloat32(5 + i * 16, true) - y) < 1e-6, angleQuadName);
+  });
+  assert.throws(() => runAngleQuad(17, args, [0, 0, 90], true, grid), WebAssembly.RuntimeError);
+  console.log(`OK: ${angleQuadName}, ±0, 90 derajat, dan trap ABI.`);
 }
 for (const [, name, args, expected] of pointTransformFunctions) {
   for (const dst of [0, 1, 24]) {
@@ -764,7 +786,7 @@ if (process.argv[2] === "--original-wat") {
     const pattern = new RegExp(`^  \\(func \\(;${id};\\) \\(type \\d+\\)([\\s\\S]*?)(?=^  \\S)`, "m");
     const match = originalWat.match(pattern);
     assert.ok(match, `fungsi WAT ${id} tidak ditemukan`);
-    const body = match[1].replace(/\bcall (538|1418|1725|2656|3239)\b/g, "call $f$1");
+    const body = match[1].replace(/\bcall (538|820|822|857|1418|1725|2656|2666|2667|3239)\b/g, "call $f$1");
     return `(func $f${id}${name ? ` (export "${name}")` : ""}${body}`;
   };
   // Jalankan blok UV WAT 455 apa adanya, tanpa cabang render sebelum/sesudahnya.
@@ -805,9 +827,8 @@ if (process.argv[2] === "--original-wat") {
     "1217: penjajaran kisi layar")
     .replace("call 363", "call $renderContext")
     .replace("call 1245", "call $f1245");
-  // Salin instruksi posisi WAT, termasuk cabang nol, pengurangan pivot,
-  // dan urutan operasi f32. Hanya panggilan trig diganti agar kedua kernel
-  // menerima koefisien masukan yang sama; perhitungan trig tidak diuji di sini.
+  // Jalankan instruksi posisi asli. Wrapper trig memakai fungsi WAT asli
+  // untuk sudut derajat, atau koefisien fixture untuk uji ABI sebelumnya.
   const rotationBlock = slice(batch1217,
     /local\.get 2\s+f32\.load offset=8\s+local\.set 14[\s\S]*?\bend(?=\s+local\.set 18\s+local\.get 7\s+local\.get 17\s+f32\.store offset=64)/,
     "1217: cabang rotasi")
@@ -832,8 +853,12 @@ if (process.argv[2] === "--original-wat") {
       unreachable
     end)
   (func $renderContext (result i32) i32.const 8192)
-  (func $rotationSin (param f32) (result f32) i32.const 1216 f32.load)
-  (func $rotationCos (param f32) (result f32) i32.const 1220 f32.load)
+  (func $rotationSin (param f32) (result f32)
+    i32.const 1224 i32.load
+    if (result f32) local.get 0 call $f382 else i32.const 1216 f32.load end)
+  (func $rotationCos (param f32) (result f32)
+    i32.const 1224 i32.load
+    if (result f32) local.get 0 call $f386 else i32.const 1220 f32.load end)
   (func $quadBatch (param i32 i32 i32 i32 i32 f32 i32)
     (local i32 i32 i32 i32 i32 i32 i32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f64)
     i32.const 6144 local.set 7
@@ -848,7 +873,7 @@ if (process.argv[2] === "--original-wat") {
   const functions = [
     spriteAtlasReference,
     spriteQuadReference,
-    fn(1245),
+    ...[382, 386, 820, 822, 857, 1245, 2666, 2667].map((id) => fn(id)),
     fn(tileBoundsId, tileBoundsName),
     fn(tileAnchorId, tileAnchorName), fn(tileAdjustId, tileAdjustName),
     fn(tilePositionId, tilePositionName),
@@ -868,7 +893,8 @@ if (process.argv[2] === "--original-wat") {
   const segment = /^  \(data \(;21;\) "/m.exec(originalWat);
   assert.ok(init && segment, "inisialisasi segmen 21 tidak ditemukan");
   const tableStart = 387984;
-  const tableSize = 64;
+  // Tabel atan2 serta subset tabel reduksi trig untuk argumen f32.
+  const tableSize = 390864 - tableStart;
   const base = Number(init[1]);
   assert.ok(base <= tableStart && tableStart + tableSize <= base + Number(init[2]));
   const byte = /\\(?:[\da-f]{2}|[nrt\\"])|[^"\\]/iy;
@@ -881,7 +907,7 @@ if (process.argv[2] === "--original-wat") {
   }
   // Tujuh halaman juga mencakup slot state warna asli di alamat 441888.
   const reference = `(module (memory (export "memory") 7)
-    (global (mut i32) (i32.const 512))
+    (global (mut i32) (i32.const 458752))
     (data (i32.const ${tableStart}) "${table}")
     ${functions.join("\n")})`;
   const temp = mkdtempSync(join(tmpdir(), "regrowtopia-geometry-"));
@@ -986,17 +1012,25 @@ if (process.argv[2] === "--original-wat") {
       [2 ** -149, -(2 ** -149), 2 ** -149, 1],
       [Infinity, -3, 0, 1], [1, 2, NaN, Infinity],
     ];
-    const stats = Object.fromEntries(
-      [spriteQuadName, snappedQuadName, `${rotatedQuadName} tanpa snap`, `${rotatedQuadName} dengan snap`]
-        .map((name) => [name, { exact: 0, nan: 0, skipped: 0 }]),
-    );
-    const scenarios = modes.flatMap((mode) => rotations.map((rotation) => ({ ...mode, rotation })));
-    for (const { gates: [globalGate, batchGate], grid, rotation } of scenarios) {
+    const degreesCases = [0, -0, 2 ** -149, -(2 ** -149), 0.0001, 0.123,
+      ...[45, 90, 135, 180, 225, 270, 315, 360, 405].flatMap((angle) =>
+        [angle, -angle, angle - 0.00004, angle + 0.00004]),
+      1e6, -1e8, 2 ** 34, -(2 ** 34), 1e20, -1e30, 1e38, 3e38,
+      Infinity, -Infinity, NaN];
+    const stats = Object.create(null);
+    const scenarios = [
+      ...modes.flatMap((mode) => rotations.map((rotation) => ({ ...mode, rotation }))),
+      ...[modes[0], modes[5]].flatMap((mode) => degreesCases.map((degrees) => ({
+        ...mode, angle: [degrees === 0 ? Infinity : -2.75, 1.125, degrees],
+      }))),
+    ];
+    for (const { gates: [globalGate, batchGate], grid, rotation, angle } of scenarios) {
       const snap = globalGate === 1 && batchGate === 1;
-      const name = rotation ? `${rotatedQuadName} ${snap ? "dengan" : "tanpa"} snap`
+      const name = angle || rotation ? `${angle ? angleQuadName : rotatedQuadName} ${snap ? "dengan" : "tanpa"} snap`
         : snap ? snappedQuadName : spriteQuadName;
-      rotation?.forEach((value, i) => view.setFloat32(pivot + 4 * i, value, true));
-      const counts = stats[name];
+      (angle?.slice(0, 2) ?? rotation)?.forEach((value, i) => view.setFloat32(pivot + 4 * i, value, true));
+      view.setUint32(1224, Number(!!angle), true);
+      const counts = stats[name] ??= { exact: 0, nan: 0, skipped: 0 };
       view.setUint8(8192 + 1796, globalGate);
       view.setUint8(8192 + 41, batchGate);
       // WAT 1245: penyebut X ada di 449524, penyebut Y di 449520.
@@ -1012,16 +1046,16 @@ if (process.argv[2] === "--original-wat") {
         for (let anchor = 0; anchor <= 8; anchor += 1) {
           for (const flips of [0, 1, 2, 3]) {
             for (const dst of [0, 1, 16]) {
-              const context = `WAT 455 → 1217: rotasi=${rotation}, gerbang=${globalGate},${batchGate}, kisi=${grid}, profil=${p}, jangkar=${anchor}, flip=${flips}, dst=${dst}`;
+              const context = `WAT 455 → 1217: rotasi=${rotation}, sudut=${angle}, gerbang=${globalGate},${batchGate}, kisi=${grid}, profil=${p}, jangkar=${anchor}, flip=${flips}, dst=${dst}`;
               batchBytes.fill(0xa5);
               spriteQuadBytes.fill(0xa5);
               const expected = spriteQuadBytes.slice();
-              // Sudut nonnol hanya memilih cabang; stub trig membaca koefisien di memori.
-              original[spriteQuadName](image, x, y, col, row, scale, anchor, 255, Number(!!rotation), pivot,
+              original[spriteQuadName](image, x, y, col, row, scale, anchor, 255, angle?.[2] ?? Number(!!rotation), pivot,
                 flips & 1, flips & 2, batch, inset);
               const wrote = sx !== 0 || sy !== 0;
               const args = [...profile.slice(0, 9), flips, iw, ih, tw, th, anchor];
-              const status = rotation ? runRotatedQuad(dst, args, rotation, snap, grid)
+              const status = angle ? runAngleQuad(dst, args, angle, snap, grid)
+                : rotation ? runRotatedQuad(dst, args, rotation, snap, grid)
                 : snap ? runSnappedQuad(dst, args, grid) : runSpriteQuad(dst, args);
               assert.equal(status, Number(wrote), context);
               if (!wrote) {

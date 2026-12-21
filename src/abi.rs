@@ -245,6 +245,50 @@ pub extern "C" fn geom_sprite_atlas_rotated_quad(
     )
 }
 
+/// Tulis quad WAT 1217 dari sudut derajat, dengan snap opsional.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_sprite_atlas_angle_quad(
+    out: usize,
+    x: f32,
+    y: f32,
+    scale_x: f32,
+    scale_y: f32,
+    cell_width: f32,
+    cell_height: f32,
+    column: i32,
+    row: i32,
+    inset: i32,
+    flips: u32,
+    image_width: i32,
+    image_height: i32,
+    texture_width: i32,
+    texture_height: i32,
+    anchor: i32,
+    pivot_x: f32,
+    pivot_y: f32,
+    degrees: f32,
+    snap: u32,
+    pixels_x: i32,
+    pixels_y: i32,
+    units_x: i32,
+    units_y: i32,
+) -> u32 {
+    write_sprite_quad(
+        out,
+        sprite_input(
+            [x, y],
+            [scale_x, scale_y],
+            [cell_width, cell_height],
+            [column, row],
+            [inset, anchor],
+            flips,
+            [[image_width, image_height], [texture_width, texture_height]],
+        ),
+        (snap != 0).then_some([[pixels_x, pixels_y], [units_x, units_y]]),
+        crate::sprite::SpriteRotation::from_degrees([pivot_x, pivot_y], degrees),
+    )
+}
+
 fn sprite_input(
     position: [f32; 2],
     scale: [f32; 2],
