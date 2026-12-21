@@ -6,12 +6,14 @@
 
 use crate::geom::{
     TILE_CATALOG_ENTRY_SIZE, TILE_RENDER_RECORD_SIZE, TileRenderCatalog, acosf, ascii_to_lower,
-    ascii_to_lower_masked, ascii_to_upper, ascii_to_upper_masked, atan2f, cos_kernel,
-    flag_to_scale, grid_row_offset, grid_row_offset_2248, is_even, is_power_of_two_or_zero,
-    is_special_tile_id, item_scale, lcg_rand_range, lerp_random, move_towards, move_towards_angle,
-    non_negative_or, rect_corner_delta, rect_expand, rect_from_xywh, rect_overlaps,
-    rect_record_size, rect_translate_scalars, rotate_xor_mask, scale_high_res, scale_index_16,
-    select_small_byte, signed_to_unit, sin_kernel, swap_low_bytes,
+    ascii_to_lower_masked, ascii_to_upper, ascii_to_upper_masked, atan2f, canonical_item_id_3059,
+    cos_kernel, flag_to_scale, grid_row_offset, grid_row_offset_2248, is_even, is_excluded_id_1673,
+    is_id_1025, is_id_2048_range_or_3788, is_id_2974, is_id_3442_or_3696, is_leap_year_2570,
+    is_power_of_two_or_zero, is_special_tile_id, is_special_tile_id_1371, is_special_tile_id_1996,
+    is_special_tile_id_5438, item_scale, lcg_rand_range, lerp_random, mask_item_index_2081,
+    move_towards, move_towards_angle, non_negative_or, rect_corner_delta, rect_expand,
+    rect_from_xywh, rect_overlaps, rect_record_size, rect_translate_scalars, rotate_xor_mask,
+    scale_high_res, scale_index_16, select_small_byte, signed_to_unit, sin_kernel, swap_low_bytes,
     tile_render_position_from_record, translate_rect_in_place, unsigned_span_min,
     vec2_angle_degrees, vec2_distance, vec2_length, vec2_normalize_in_place,
 };
@@ -102,6 +104,72 @@ pub extern "C" fn geom_flag_to_scale(flag: i32) -> f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_is_special_tile_id(id: i32) -> u32 {
     u32::from(is_special_tile_id(id))
+}
+
+/// WAT 1996: uji keanggotaan ID pada daftar tile khusus kedua.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_is_special_tile_id_1996(id: i32) -> u32 {
+    u32::from(is_special_tile_id_1996(id))
+}
+
+/// WAT 1371: uji keanggotaan ID pada daftar tile khusus ketiga.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_is_special_tile_id_1371(id: i32) -> u32 {
+    u32::from(is_special_tile_id_1371(id))
+}
+
+/// WAT 5438: rentang `3650..=3666` plus `1950`/`2230`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_is_special_tile_id_5438(id: i32) -> u32 {
+    u32::from(is_special_tile_id_5438(id))
+}
+
+/// WAT 5445: uji ID tunggal `2974`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_is_id_2974(id: i32) -> u32 {
+    u32::from(is_id_2974(id))
+}
+
+/// WAT 5447: uji ID `3442` atau `3696`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_is_id_3442_or_3696(id: i32) -> u32 {
+    u32::from(is_id_3442_or_3696(id))
+}
+
+/// WAT 5448: rentang `2048..=2063` atau `3788`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_is_id_2048_range_or_3788(id: i32) -> u32 {
+    u32::from(is_id_2048_range_or_3788(id))
+}
+
+/// WAT 1025: uji keanggotaan `1740`, `1496`, `1759`, `2574`, `3230`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_is_id_1025(id: i32) -> u32 {
+    u32::from(is_id_1025(id))
+}
+
+/// WAT 1673: uji ID yang **bukan** anggota himpunan tabel `br_table`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_is_excluded_id_1673(id: i32) -> u32 {
+    u32::from(is_excluded_id_1673(id))
+}
+
+/// WAT 2570: uji tahun kabisat.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_is_leap_year_2570(year: i32) -> u32 {
+    u32::from(is_leap_year_2570(year))
+}
+
+/// WAT 2081: indeks tabel item untuk bendera mask `bit`.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_mask_item_index_2081(base: i32, bit: i32) -> i32 {
+    mask_item_index_2081(base, bit)
+}
+
+/// WAT 3059: petakan ID item/tile ke ID kanonik.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_canonical_item_id_3059(id: i32) -> i32 {
+    canonical_item_id_3059(id)
 }
 
 /// WAT 4792: langkah LCG MSVC lalu sisa bagi `modulus`.

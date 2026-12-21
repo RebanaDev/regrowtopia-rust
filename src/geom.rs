@@ -1079,6 +1079,166 @@ pub fn is_special_tile_id(id: i32) -> bool {
     )
 }
 
+/// WAT `1996`: uji keanggotaan ID pada daftar tile khusus kedua.
+///
+/// `br_table` berpusat `10066`; lima ID di cabang benar, ID lain di bawah
+/// `12890` langsung `0`, di atasnya diuji `12890`, `13058`, `13264`.
+#[must_use]
+pub fn is_special_tile_id_1996(id: i32) -> bool {
+    matches!(id, 10066 | 10236 | 12890 | 13058 | 13264)
+}
+
+/// WAT `1371`: uji keanggotaan ID pada daftar tile khusus ketiga.
+#[must_use]
+pub fn is_special_tile_id_1371(id: i32) -> bool {
+    matches!(id, 7102 | 7216 | 8496 | 11814)
+}
+
+/// WAT `5438`: uji keanggotaan ID pada daftar rentang `3650..=3666` plus dua ID.
+#[must_use]
+pub fn is_special_tile_id_5438(id: i32) -> bool {
+    matches!(id, 1950 | 2230) || (3650..3650 + 17).contains(&id)
+}
+
+/// WAT `5445`: uji ID tunggal `2974`.
+#[must_use]
+pub fn is_id_2974(id: i32) -> bool {
+    id == 2974
+}
+
+/// WAT `5447`: uji ID `3442` atau `3696`.
+#[must_use]
+pub fn is_id_3442_or_3696(id: i32) -> bool {
+    id == 3442 || id == 3696
+}
+
+/// WAT `5448`: uji ID `2048`, `2064`, atau `3788`.
+///
+/// `br_table` pada `id - 2048` hanya memberi cabang benar untuk indeks `0`
+/// dan `16`; indeks `17` memeriksa `3788`, sisanya langsung `0`.
+#[must_use]
+pub fn is_id_2048_range_or_3788(id: i32) -> bool {
+    matches!(id, 2048 | 2064 | 3788)
+}
+
+/// WAT `1025`: uji keanggotaan daftar ID `1740`, `1758`, `2574`, `3230`, plus `1496`.
+///
+/// `br_table` pada `id - 1740` menjangkau indeks `0..=19`; entri `0` (id 1740)
+/// melompat ke cabang benar, entri `18` (id 1758) ke cabang `1496`, sisanya ke
+/// cabang `0` yang jatuh ke tiga `eq` terpisah. ID `1759` tidak termasuk.
+#[must_use]
+pub fn is_id_1025(id: i32) -> bool {
+    matches!(id, 1740 | 1758 | 2574 | 3230 | 1496)
+}
+
+/// WAT `1673`: uji ID yang **bukan** anggota himpunan tabel `br_table`.
+///
+/// Mengembalikan `1` untuk ID `1..=255` yang bukan anggota; `0` untuk anggota
+/// `8, 13, 18, 20, 27, 36, 45, 91, 92, 93, 114, 115, 164, 165, 192` dan ID di
+/// luar rentang. Cabang `164..=192` memakai mask `268435459` (`0x10000003`)
+/// pada `1 << (id - 164)`, jadi hanya `164`, `165`, `192`. `256` sendiri
+/// ditolak karena `id - 256` bernilai `0` lalu `-255 < 0u` gagal.
+#[must_use]
+pub fn is_excluded_id_1673(id: i32) -> bool {
+    if !(1..256).contains(&id) {
+        return false;
+    }
+    const EXCLUDED: [i32; 15] = [
+        8, 13, 18, 20, 27, 36, 45, 91, 92, 93, 114, 115, 164, 165, 192,
+    ];
+    !EXCLUDED.contains(&id)
+}
+
+/// WAT `2570`: uji tahun kabisat kalender proleptik.
+///
+/// Tahun `> 2147481747` tidak dikurangi 2000, selain itu dikurangi 2000.
+/// Tahun yang bukan kelipatan 4 ditolak, lalu kelipatan 100 ditolak kecuali
+/// kelipatan 400. Penambahan 1900 sebelum modulus meniru `i32` WAT tanpa wrap.
+/// Contoh: `2000` → offset `0`, `1900 % 100 == 0` lalu `1900 % 400 != 0` → tolak.
+#[must_use]
+pub fn is_leap_year_2570(year: i32) -> bool {
+    let year = if year > 2_147_481_747 {
+        year
+    } else {
+        year.wrapping_sub(2000)
+    };
+    if year & 3 != 0 {
+        return false;
+    }
+    let year = year.wrapping_add(1900);
+    if year % 100 != 0 {
+        return true;
+    }
+    year % 400 == 0
+}
+
+/// WAT `2081`: indeks tabel item untuk bendera mask `bit`.
+///
+/// Bila `bit & 61440 (0xF000) != 0` dan `popcnt(bit) == 1`, `bit` diganti
+/// `ctz(bit) + 650` bila `(ctz(bit) & 28) == 12`, selain itu tak berubah.
+/// Lalu indeks = `base + 16 * hasil - 7972`.
+#[must_use]
+pub fn mask_item_index_2081(base: i32, bit: i32) -> i32 {
+    let mut bit = bit;
+    if bit & 61440 != 0 && bit.count_ones() == 1 {
+        let ctz = bit.trailing_zeros() as i32;
+        if ctz & 28 == 12 {
+            bit = ctz + 650;
+        }
+    }
+    base.wrapping_add(bit.wrapping_mul(16)).wrapping_sub(7972)
+}
+
+/// WAT `3059`: petakan ID item/tile ke ID kanonik.
+///
+/// Tiga `br_table` berlapis plus dua rentang awal. Nilai tak dikenal
+/// dikembalikan apa adanya. Pasangan diambil dari eksekusi WAT asli.
+#[must_use]
+pub fn canonical_item_id_3059(id: i32) -> i32 {
+    let offset = id.wrapping_sub(500_019);
+    if offset as u32 <= 14 {
+        return id.wrapping_sub(499_907);
+    }
+    let offset = id.wrapping_sub(256);
+    if offset as u32 <= 9 {
+        return id.wrapping_sub(160);
+    }
+    match id {
+        39 => 222,
+        44 => 188,
+        45 => 189,
+        46 => 190,
+        47 => 191,
+        59 => 186,
+        61 => 187,
+        91 => 219,
+        92 => 220,
+        93 => 221,
+        96 => 192,
+        127 => 46,
+        266 => 110,
+        267 => 111,
+        268 => 106,
+        269 => 109,
+        270 => 107,
+        271 => 13,
+        277 => 45,
+        278 => 36,
+        279 => 35,
+        280 => 33,
+        281 => 34,
+        500000 => 27,
+        500004 => 38,
+        500005 => 40,
+        500006 => 37,
+        500007 => 39,
+        500011 => 16,
+        500012 => 18,
+        500013 => 17,
+        _ => id,
+    }
+}
+
 /// WAT `393`: geser sudut (derajat, wrap 360) menuju `target` paling jauh
 /// `max_delta`, memilih arah putar terpendek.
 ///
@@ -1768,6 +1928,283 @@ mod tests {
         }
         for id in [8899, 8901, 8906, 8908, 0, -5, 10065, 12889] {
             assert!(!is_special_tile_id(id), "{id} harus bukan anggota");
+        }
+    }
+
+    #[test]
+    fn id_membership_lists_match_wat() {
+        // Referensi dari harness wat2wasm+node pada badan WAT 1996, 1371, 5438,
+        // 5445, 5447, 5448, 1025, dan 1673.
+        for (id, want) in [
+            (10066, true),
+            (10236, true),
+            (12890, true),
+            (13058, true),
+            (13264, true),
+            (8898, false),
+            (8900, false),
+            (8902, false),
+            (8904, false),
+            (11168, false),
+            (2216, false),
+            (6298, false),
+            (6966, false),
+            (7100, false),
+            (10065, false),
+            (0, false),
+            (-1, false),
+        ] {
+            assert_eq!(is_special_tile_id_1996(id), want, "1996({id})");
+        }
+        for (id, want) in [
+            (7102, true),
+            (7216, true),
+            (8496, true),
+            (11814, true),
+            (7101, false),
+            (7103, false),
+            (8495, false),
+            (8497, false),
+            (-1, false),
+        ] {
+            assert_eq!(is_special_tile_id_1371(id), want, "1371({id})");
+        }
+        for (id, want) in [
+            (1950, true),
+            (2230, true),
+            (3650, true),
+            (3666, true),
+            (3649, false),
+            (3667, false),
+            (1949, false),
+            (2231, false),
+        ] {
+            assert_eq!(is_special_tile_id_5438(id), want, "5438({id})");
+        }
+        assert!(is_id_2974(2974));
+        assert!(!is_id_2974(2973));
+        for (id, want) in [(3442, true), (3696, true), (3443, false), (3695, false)] {
+            assert_eq!(is_id_3442_or_3696(id), want, "5447({id})");
+        }
+        for (id, want) in [
+            (2048, true),
+            (2064, true),
+            (3788, true),
+            (2049, false),
+            (2063, false),
+            (2065, false),
+            (3787, false),
+            (3789, false),
+        ] {
+            assert_eq!(is_id_2048_range_or_3788(id), want, "5448({id})");
+        }
+        for (id, want) in [
+            (1740, true),
+            (1496, true),
+            (1758, true),
+            (2574, true),
+            (3230, true),
+            (1739, false),
+            (1741, false),
+            (1757, false),
+            (1759, false),
+            (2573, false),
+        ] {
+            assert_eq!(is_id_1025(id), want, "1025({id})");
+        }
+        // Tabel br_table 8..=103 dan rentang 164..=192 (mask 0x10000003).
+        // `1` = bukan anggota, `0` = anggota atau di luar 1..=255.
+        for (id, want) in [
+            (8, false),
+            (13, false),
+            (18, false),
+            (20, false),
+            (27, false),
+            (36, false),
+            (45, false),
+            (91, false),
+            (92, false),
+            (93, false),
+            (114, false),
+            (115, false),
+            (164, false),
+            (165, false),
+            (192, false),
+            (1, true),
+            (7, true),
+            (9, true),
+            (12, true),
+            (14, true),
+            (19, true),
+            (21, true),
+            (26, true),
+            (28, true),
+            (44, true),
+            (46, true),
+            (90, true),
+            (94, true),
+            (113, true),
+            (116, true),
+            (163, true),
+            (166, true),
+            (191, true),
+            (193, true),
+            (255, true),
+            (0, false),
+            (256, false),
+            (257, false),
+            (-1, false),
+        ] {
+            assert_eq!(is_excluded_id_1673(id), want, "1673({id})");
+        }
+    }
+
+    #[test]
+    fn leap_year_matches_wat_2570() {
+        // WAT: offset = year - 2000 (kecuali year > 2147481747), tolak `offset & 3`,
+        // lalu `(offset + 1900) % 100 != 0` diterima, sisanya `% 400 == 0`.
+        let want = |year: i32| {
+            let offset = if year > 2_147_481_747 {
+                year
+            } else {
+                year.wrapping_sub(2000)
+            };
+            if offset & 3 != 0 {
+                return false;
+            }
+            let shifted = offset.wrapping_add(1900);
+            if shifted % 100 != 0 {
+                return true;
+            }
+            shifted % 400 == 0
+        };
+        for year in [
+            2000, 2004, 2008, 1900, 1904, 1996, 2100, 2400, 4, 0, -4, 1901,
+        ] {
+            assert_eq!(is_leap_year_2570(year), want(year), "2570({year})");
+        }
+        // Nilai acuan dari eksekusi WAT asli.
+        assert_eq!(is_leap_year_2570(2000), false);
+        assert_eq!(is_leap_year_2570(2004), true);
+        assert_eq!(is_leap_year_2570(1900), false);
+        assert_eq!(is_leap_year_2570(2100), true);
+        assert_eq!(is_leap_year_2570(i32::MAX), want(i32::MAX));
+        assert_eq!(is_leap_year_2570(2_147_481_747), want(2_147_481_747));
+    }
+
+    #[test]
+    fn mask_item_index_matches_wat_2081() {
+        // WAT: bila `bit & 61440 != 0` dan `popcnt(bit) == 1`, `bit` diganti
+        // `ctz(bit) + 650` bila `(ctz & 28) == 12`, selain itu tetap.
+        let want = |base: i32, bit: i32| {
+            let bit = if bit & 61440 != 0 && bit.count_ones() == 1 {
+                let ctz = bit.trailing_zeros() as i32;
+                if ctz & 28 == 12 { ctz + 650 } else { bit }
+            } else {
+                bit
+            };
+            base.wrapping_add(bit.wrapping_mul(16)).wrapping_sub(7972)
+        };
+        for base in [0, 100, -5, 7972, i32::MIN, i32::MAX] {
+            for bit in [
+                0,
+                1,
+                0x0fff,
+                0x1000,
+                0x2000,
+                0x4000,
+                0x8000,
+                0xe000,
+                0x3000,
+                0xf000,
+                0xffff,
+                i32::MIN,
+                i32::MAX,
+            ] {
+                assert_eq!(
+                    mask_item_index_2081(base, bit),
+                    want(base, bit),
+                    "2081({base},{bit})"
+                );
+            }
+        }
+        // Nilai acuan dari eksekusi WAT asli.
+        assert_eq!(mask_item_index_2081(0, 0x2000), 2636);
+        assert_eq!(mask_item_index_2081(0, 0x1000), 2620);
+        assert_eq!(mask_item_index_2081(0, 0x4000), 2652);
+        assert_eq!(mask_item_index_2081(0, 0x8000), 2668);
+        assert_eq!(mask_item_index_2081(0, 0x3000), 188636);
+    }
+
+    #[test]
+    fn canonical_item_id_matches_wat_3059() {
+        // Pasangan dari eksekusi WAT asli untuk seluruh `0..=500100`.
+        const MAPPED: [(i32, i32); 56] = [
+            (39, 222),
+            (44, 188),
+            (45, 189),
+            (46, 190),
+            (47, 191),
+            (59, 186),
+            (61, 187),
+            (91, 219),
+            (92, 220),
+            (93, 221),
+            (96, 192),
+            (127, 46),
+            (256, 96),
+            (257, 97),
+            (258, 98),
+            (259, 99),
+            (260, 100),
+            (261, 101),
+            (262, 102),
+            (263, 103),
+            (264, 104),
+            (265, 105),
+            (266, 110),
+            (267, 111),
+            (268, 106),
+            (269, 109),
+            (270, 107),
+            (271, 13),
+            (277, 45),
+            (278, 36),
+            (279, 35),
+            (280, 33),
+            (281, 34),
+            (500000, 27),
+            (500004, 38),
+            (500005, 40),
+            (500006, 37),
+            (500007, 39),
+            (500011, 16),
+            (500012, 18),
+            (500013, 17),
+            (500019, 112),
+            (500020, 113),
+            (500021, 114),
+            (500022, 115),
+            (500023, 116),
+            (500024, 117),
+            (500025, 118),
+            (500026, 119),
+            (500027, 120),
+            (500028, 121),
+            (500029, 122),
+            (500030, 123),
+            (500031, 124),
+            (500032, 125),
+            (500033, 126),
+        ];
+        for (id, want) in MAPPED {
+            assert_eq!(canonical_item_id_3059(id), want, "3059({id})");
+        }
+        // ID di luar tabel dan dua rentang awal dikembalikan apa adanya.
+        for id in [
+            0, 40, 49, 62, 63, 94, 128, 135, 136, 272, 282, 500001, 500014, 500034, -1,
+        ] {
+            assert_eq!(canonical_item_id_3059(id), id, "3059({id})");
         }
     }
 
