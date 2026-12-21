@@ -5,12 +5,29 @@
  * Pemanggil memiliki tekstur, program, unit aktif, dan persamaan/faktor awal blend.
  * setColorFixed(r, g, b, a) opsional meneruskan state warna konstan 16.16, bukan
  * warna vertex; hook ini tidak memilih shader atau mengubah atribut RGBA batch.
- * Faktor mengikuti jalur blendFunc WAT 745, bukan varian bersyarat blendFuncSeparate.
+ * renderState() opsional membaca state hidup pemanggil saat faktor diubah:
+ * { passActive, passFlags, compatMode }. Nilainya mengikuti WAT 745: byte pass
+ * (422761) harus tepat 1 untuk alpha terpisah; bit 0 dari passFlags (422763)
+ * hanya mengkhususkan pasangan aditif. compatMode (+12816) == 2 mengganti
+ * tujuan ONE dengan ONE_MINUS_SRC_ALPHA sebelum pemilihan cabang.
+ * Siklus pass (WAT 1417/5937/1705) tetap milik pemanggil, bukan hook batch.
+ * Tanpa state ini, jalur lama tetap berlaku.
  * State lama pemanggil tidak dipulihkan; callback harus sinkron dan tidak melempar.
  */
-export function createLegacySpriteMaterialHooks(gl, { textureState, setColorFixed } = {}) {
+export function createLegacySpriteMaterialHooks(gl, { textureState, setColorFixed, renderState } = {}) {
     const factors = [undefined, [gl.SRC_ALPHA, gl.ONE], [gl.ONE, gl.ONE_MINUS_SRC_ALPHA],
         [gl.DST_COLOR, gl.ZERO], [gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA]];
+    function blend(src, dst) {
+        const state = renderState?.();
+        if (state?.compatMode === 2 && dst === gl.ONE) dst = gl.ONE_MINUS_SRC_ALPHA;
+        if (state?.passActive !== 1) {
+            gl.blendFunc(src, dst);
+        } else if (src === gl.SRC_ALPHA && dst === gl.ONE && (state.passFlags & 1) !== 0) {
+            gl.blendFuncSeparate(src, dst, gl.ZERO, gl.ONE);
+        } else {
+            gl.blendFuncSeparate(src, dst, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        }
+    }
     const white = () => setColorFixed?.(65536, 65536, 65536, 65536);
     const needsBlend = (texture, mode, color) => mode !== 0 || color !== 0xffffffff ||
         (textureState?.(texture)?.flags & 1) !== 0;
@@ -31,14 +48,14 @@ export function createLegacySpriteMaterialHooks(gl, { textureState, setColorFixe
             if (!needsBlend(texture, blendMode, color)) return;
             gl.enable(gl.BLEND);
             const pair = factors[blendMode];
-            if (pair) gl.blendFunc(...pair);
+            if (pair) blend(...pair);
             if (blendMode >= 0 && blendMode <= 4) tint(color, blendMode === 2 ? color & 255 : 256);
         },
         reset({ texture, blendMode, color }) { // WAT 2779
             if (!needsBlend(texture, blendMode, color)) return;
             white();
             gl.disable(gl.BLEND);
-            if (blendMode !== 0) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+            if (blendMode !== 0) blend(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         },
         end() { gl.disable(gl.BLEND); white(); }, // WAT 470
     };

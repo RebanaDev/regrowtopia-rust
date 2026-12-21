@@ -27,7 +27,7 @@ with sync_playwright() as playwright:
             const equal = (a, b, hint) => check(JSON.stringify(a) === JSON.stringify(b), hint);
             const w = 20, h = 12;
 
-            async function render(kind) {
+            async function render(kind, renderState) {
                 const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h });
                 const gl = canvas.getContext('webgl', { antialias: false, premultipliedAlpha: false });
                 check(gl, 'WebGL tidak tersedia');
@@ -79,11 +79,13 @@ with sync_playwright() as playwright:
                         textureState: handle => ({ textureId: handle, flags: handle === 3 ? 1 : 0,
                             webglTexture: bindings.get(handle) }),
                         setColorFixed: (...rgba) => { fixed = rgba; },
+                        ...(renderState && { renderState: () => renderState }),
                     });
                     const adapter = await createSpriteWebGL(gl, module, hooks);
                     const states = [];
                     const state = () => [gl.isEnabled(gl.BLEND), gl.getParameter(gl.BLEND_SRC_RGB),
-                        gl.getParameter(gl.BLEND_DST_RGB), fixed];
+                        gl.getParameter(gl.BLEND_DST_RGB), gl.getParameter(gl.BLEND_SRC_ALPHA),
+                        gl.getParameter(gl.BLEND_DST_ALPHA), fixed];
                     const draw = gl.drawElements.bind(gl);
                     gl.drawElements = (...args) => {
                         states.push([state(), gl.getParameter(gl.TEXTURE_BINDING_2D)]);
@@ -91,19 +93,32 @@ with sync_playwright() as playwright:
                     };
                     const full = [65536, 65536, 65536, 65536];
                     const nearWhite = [65280, 65280, 65280, 65280];
-                    const additive = [gl.SRC_ALPHA, gl.ONE];
+                    const separate = renderState?.passActive === 1;
+                    const compat = renderState?.compatMode === 2;
+                    const preserveAlpha = separate && !compat && (renderState.passFlags & 1) !== 0;
+                    const initial = [...standard, ...standard];
+                    const factors = (rgb, alpha = [gl.ONE, gl.ONE_MINUS_SRC_ALPHA]) =>
+                        [...rgb, ...(separate ? alpha : rgb)];
+                    const restored = factors(standard);
+                    const additive = factors(compat ? standard : [gl.SRC_ALPHA, gl.ONE],
+                        preserveAlpha ? [gl.ZERO, gl.ONE] : undefined);
                     const straight = [20480, 40960, 61440, 32768];
+                    const additiveAlpha = preserveAlpha || (compat && !separate) ? 128 : 192;
                     // Tiap quad di atas latar RGBA yang sama; dua draw aditif memakai ulang material.
                     const cases = [
-                        [1, 0, tint, 0, true, standard, straight, [60, 120, 180, 128]],
-                        [1, 1, tint, 0, true, additive, straight, [80, 160, 240, 192]],
-                        [2, 1, tint, 1, true, additive, straight, [40, 160, 240, 192]],
-                        [1, 0, white, 0, false, standard, full, [255, 255, 255, 255]],
-                        [3, 0, white, 0, true, standard, nearWhite, [255, 255, 255, 255]],
-                        [1, 2, tint, 0, true, [gl.ONE, gl.ONE_MINUS_SRC_ALPHA],
+                        [1, 0, tint, 0, true, initial, straight, [60, 120, 180, 128]],
+                        [1, 1, tint, 0, true, additive, straight,
+                            [...(compat ? [60, 120, 180] : [80, 160, 240]), additiveAlpha]],
+                        [2, 1, tint, 1, true, additive, straight,
+                            [...(compat ? [20, 120, 180] : [40, 160, 240]), additiveAlpha]],
+                        [1, 0, white, 0, false, restored, full, [255, 255, 255, 255]],
+                        [3, 0, white, 0, true, restored, nearWhite, [255, 255, 255, 255]],
+                        [1, 2, tint, 0, true, factors([gl.ONE, gl.ONE_MINUS_SRC_ALPHA]),
                             [5120, 10240, 15360, 32768], [60, 120, 180, 192]],
-                        [1, 3, tint, 0, true, [gl.DST_COLOR, gl.ZERO], straight, [13, 50, 113, 64]],
-                        [1, 4, tint, 0, true, [gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA], straight, [33, 90, 173, 128]],
+                        [1, 3, tint, 0, true, factors([gl.DST_COLOR, gl.ZERO]),
+                            straight, [13, 50, 113, separate ? 192 : 64]],
+                        [1, 4, tint, 0, true, factors([gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA]),
+                            straight, [33, 90, 173, separate ? 192 : 128]],
                     ];
                     try {
                         gl.blendFunc(...standard);
@@ -126,7 +141,7 @@ with sync_playwright() as playwright:
                             check(pixel.every((v, c) => Math.abs(v - expected[c]) <= 1),
                                 `${hint}: ${pixel} != ${expected}`);
                         });
-                        equal(state(), [false, ...standard, full], 'legacy: state akhir');
+                        equal(state(), [false, ...restored, full], 'legacy: state akhir');
                         check(gl.getParameter(gl.TEXTURE_BINDING_2D) === textures[0], 'legacy: binding akhir');
                         // Tanpa binding baru, jangan lepas tekstur milik pemanggil.
                         hooks.bindTexture(99);
@@ -236,7 +251,11 @@ with sync_playwright() as playwright:
             equal(await render('fallback'), buffered, 'Framebuffer indexed fallback berbeda');
             equal(await render('arrays'), buffered, 'Framebuffer triangle arrays berbeda');
             await render('legacy');
-            return 'Lulus: 3 jalur × 2 frame × 240 piksel RGBA identik per frame; 8 draw legacy (mode 0–4)';
+            await render('legacy', { passActive: 1, passFlags: 128 });
+            await render('legacy', { passActive: 1, passFlags: 129 });
+            await render('legacy', { passActive: 1, passFlags: 129, compatMode: 2 });
+            await render('legacy', { passActive: 129, passFlags: 129 });
+            return 'Lulus: 3 jalur × 2 frame × 240 piksel RGBA identik per frame; 5 state pass × 8 draw legacy (mode 0–4)';
         }''')
         print(result)
     finally:
