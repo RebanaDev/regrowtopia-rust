@@ -385,6 +385,15 @@ impl LuaSandbox {
                 Ok(())
             })?,
         )?;
+        let host_c7 = Rc::clone(&host);
+        client_table.set(
+            "SendPacket",
+            lua.create_function(move |_, (kind, text): (i64, String)| {
+                let h = host_c7.borrow();
+                h.on_send_packet(kind, &text);
+                Ok(())
+            })?,
+        )?;
         globals.set("Client", client_table)?;
 
         // ===== GetLocal =====
@@ -904,8 +913,19 @@ impl LuaSandbox {
         script_table.set(
             "On",
             lua.create_function(
-                move |_, (_event, _name, _callback): (String, String, Function)| {
+                move |ctx, (_event, _name, _callback): (String, String, Function)| {
                     let _h = host_s1.borrow();
+                    let globals = ctx.globals();
+                    let hooks: rlua::Table = globals.get("__hooks")?;
+                    let event_table: rlua::Table = match hooks.get::<_, Option<rlua::Table>>(_event.clone())? {
+                        Some(t) => t,
+                        None => {
+                            let t = ctx.create_table()?;
+                            hooks.set(_event.clone(), t.clone())?;
+                            t
+                        }
+                    };
+                    event_table.set(_name, _callback)?;
                     Ok(())
                 },
             )?,
@@ -913,8 +933,13 @@ impl LuaSandbox {
         let host_s2 = Rc::clone(&host);
         script_table.set(
             "Off",
-            lua.create_function(move |_, (_event, _name): (String, String)| {
+            lua.create_function(move |ctx, (_event, _name): (String, String)| {
                 let _h = host_s2.borrow();
+                let globals = ctx.globals();
+                let hooks: rlua::Table = globals.get("__hooks")?;
+                if let Ok(Some(event_table)) = hooks.get::<_, Option<rlua::Table>>(_event.clone()) {
+                    let _ = event_table.raw_set(_name, Value::Nil);
+                }
                 Ok(())
             })?,
         )?;
