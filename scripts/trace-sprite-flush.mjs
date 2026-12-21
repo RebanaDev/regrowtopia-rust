@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createLegacySpriteMaterialHooks } from "../web/sprite-webgl.mjs";
 
 const wat = readFileSync(process.argv[2], "utf8");
 function functionBody(id) {
@@ -15,7 +16,7 @@ const hooks = {
   1246: ["context", 1, 1], 548: ["begin", 1], 588: ["enableArray", 1], 691: ["white", 4],
   2785: ["bind", 1], 2786: ["apply", 2], 2779: ["reset", 2],
   579: ["attribute", 5], 528: ["end", 1], 690: ["disableArray", 1], 1141: ["bindBuffer", 2],
-  83: ["glAttribute", 6], 1140: ["glBind", 2], 3: ["allocate", 2, 1],
+  83: ["glAttribute", 6], 1140: ["glBind", 2], 3: ["allocate", 2, 1], 745: ["blend", 2],
   959: ["hasContext", 0, 1], 151: ["genBuffer", 2], 3165: ["prepare", 1, 1],
   2160: ["stageIndices", 5, 1], 89: ["glBufferData", 4], 129: ["glArrays", 3], 182: ["glElements", 4],
 };
@@ -48,6 +49,7 @@ const reference = `(module
     local.get 0 call $state local.get 0 i32.load offset=20)
   ${Object.entries(unused).map(([id, sig]) => `(func $f${id}${signature(...sig)} unreachable)`).join("\n")}
   ${helperIds.map(id => `(func $f${id} (export "f${id}")${translate(functionBody(id))}`).join("\n")}
+  ${[2786, 2779].map(id => `(func (export "f${id}")${translate(functionBody(id))}`).join("\n")}
   (func (export "flush")${flush})`;
 const temp = mkdtempSync(join(tmpdir(), "regrowtopia-sprite-flush-"));
 let binary;
@@ -92,15 +94,19 @@ function prepare(count) {
   attributes = [];
   return 1;
 }
+let materialCalls;
 const { instance: { exports: wasm } } = await WebAssembly.instantiate(binary, { trace: {
+  blend: (...args) => materialCalls.push(["faktor", ...args]),
   context: (handle) => { assert.equal(handle, batch); return context; },
   begin: (blend) => {
     assert.equal(blend, 3042);
+    if (materialCalls) { materialCalls.push(["aktif", blend]); return; }
     assert.equal(view.getUint8(context + 40), 1);
     record("begin");
   },
   enableArray: (attribute) => setup.push(attribute),
   white: (...color) => {
+    if (materialCalls) { materialCalls.push(["warna", ...color]); return; }
     assert.deepEqual(color, [65536, 65536, 65536, 65536]);
     (close.length ? close : setup).push("white");
   },
@@ -148,7 +154,12 @@ const { instance: { exports: wasm } } = await WebAssembly.instantiate(binary, { 
     checkDrawBlend();
     record("arrays", mode, first, count, ...vertexAttributes, bytes(staged, count * stride));
   },
-  end: (blend) => { assert.equal(blend, 3042); close.push(blend); record("end"); },
+  end: (blend) => {
+    assert.equal(blend, 3042);
+    if (materialCalls) { materialCalls.push(["nonaktif", blend]); return; }
+    close.push(blend);
+    record("end");
+  },
   disableArray: (attribute) => close.push(attribute),
   allocate: (slot, size) => { assert.deepEqual([slot, size], [117, 196608]); return indices; },
   hasContext: () => 1,
@@ -168,6 +179,34 @@ const { instance: { exports: wasm } } = await WebAssembly.instantiate(binary, { 
   glBufferData: (target, size, pointer, usage) => record("upload", target, usage, bytes(pointer, size)),
 } });
 view = new DataView(wasm.memory.buffer);
+// Bandingkan urutan dan argumen 2786/2779 di batas 548/528/745/691.
+const probe = 1024;
+let actual, flags;
+const legacy = createLegacySpriteMaterialHooks({
+  BLEND: 3042, ZERO: 0, ONE: 1, SRC_ALPHA: 770, ONE_MINUS_SRC_ALPHA: 771, DST_COLOR: 774,
+  enable: (...args) => actual.push(["aktif", ...args]),
+  disable: (...args) => actual.push(["nonaktif", ...args]),
+  blendFunc: (...args) => actual.push(["faktor", ...args]),
+}, {
+  textureState: () => ({ flags }),
+  setColorFixed: (...args) => actual.push(["warna", ...args]),
+});
+for (const blendMode of [-1, 0, 1, 2, 3, 4, 5]) {
+  for (flags of [0, 1, 128, 129]) {
+    for (const color of [0xffffffff, 0xf0a05080, 0xff00ff01]) {
+      view.setUint8(probe + 40, flags);
+      put(probe + 48, blendMode);
+      for (const [hook, id] of [["apply", 2786], ["reset", 2779]]) {
+        materialCalls = [];
+        actual = [];
+        wasm[`f${id}`](probe, color);
+        legacy[hook]({ texture: probe, blendMode, color });
+        assert.deepEqual(actual, materialCalls, `WAT ${id}: mode ${blendMode}, flags ${flags}, warna ${color}`);
+      }
+    }
+  }
+}
+materialCalls = undefined;
 put(448968, compat);
 view.setUint8(448972, 1);
 // Execute the WAT constructor to obtain the original full index table.

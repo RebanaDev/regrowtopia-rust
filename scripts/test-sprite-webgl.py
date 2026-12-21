@@ -18,7 +18,7 @@ with sync_playwright() as playwright:
         page.goto(sys.argv[1])
         page.wait_for_load_state("networkidle")
         result = page.evaluate('''async () => {
-            const { createSpriteWebGL } = await import('/web/sprite-webgl.mjs');
+            const { createSpriteWebGL, createLegacySpriteMaterialHooks } = await import('/web/sprite-webgl.mjs');
             const path = '/target/sprite-webgl/wasm32-unknown-unknown/release/regrowtopia_rust.wasm';
             const response = await fetch(path);
             if (!response.ok) throw new Error(`WASM tidak ditemukan: ${response.status}`);
@@ -69,6 +69,79 @@ with sync_playwright() as playwright:
                     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
                     return texture;
                 });
+
+                if (kind === 'legacy') {
+                    const tint = 0xf0a05080, white = 0xffffffff;
+                    const standard = [gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA];
+                    const bindings = new Map([[1, textures[0]], [2, textures[1]], [3, textures[0]]]);
+                    let fixed;
+                    const hooks = createLegacySpriteMaterialHooks(gl, {
+                        textureState: handle => ({ textureId: handle, flags: handle === 3 ? 1 : 0,
+                            webglTexture: bindings.get(handle) }),
+                        setColorFixed: (...rgba) => { fixed = rgba; },
+                    });
+                    const adapter = await createSpriteWebGL(gl, module, hooks);
+                    const states = [];
+                    const state = () => [gl.isEnabled(gl.BLEND), gl.getParameter(gl.BLEND_SRC_RGB),
+                        gl.getParameter(gl.BLEND_DST_RGB), fixed];
+                    const draw = gl.drawElements.bind(gl);
+                    gl.drawElements = (...args) => {
+                        states.push([state(), gl.getParameter(gl.TEXTURE_BINDING_2D)]);
+                        draw(...args);
+                    };
+                    const full = [65536, 65536, 65536, 65536];
+                    const nearWhite = [65280, 65280, 65280, 65280];
+                    const additive = [gl.SRC_ALPHA, gl.ONE];
+                    const straight = [20480, 40960, 61440, 32768];
+                    // Tiap quad di atas latar RGBA yang sama; dua draw aditif memakai ulang material.
+                    const cases = [
+                        [1, 0, tint, 0, true, standard, straight, [60, 120, 180, 128]],
+                        [1, 1, tint, 0, true, additive, straight, [80, 160, 240, 192]],
+                        [2, 1, tint, 1, true, additive, straight, [40, 160, 240, 192]],
+                        [1, 0, white, 0, false, standard, full, [255, 255, 255, 255]],
+                        [3, 0, white, 0, true, standard, nearWhite, [255, 255, 255, 255]],
+                        [1, 2, tint, 0, true, [gl.ONE, gl.ONE_MINUS_SRC_ALPHA],
+                            [5120, 10240, 15360, 32768], [60, 120, 180, 192]],
+                        [1, 3, tint, 0, true, [gl.DST_COLOR, gl.ZERO], straight, [13, 50, 113, 64]],
+                        [1, 4, tint, 0, true, [gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA], straight, [33, 90, 173, 128]],
+                    ];
+                    try {
+                        gl.blendFunc(...standard);
+                        gl.clearColor(40 / 255, 80 / 255, 120 / 255, 128 / 255);
+                        gl.clear(gl.COLOR_BUFFER_BIT);
+                        cases.forEach(([handle, blendMode, color, column], i) => {
+                            check(adapter.submit(7, handle, {
+                                x: i * 2, y: 2, scaleX: 2, scaleY: 6, cellWidth: 1, cellHeight: 1,
+                                column, imageWidth: 2, imageHeight: 2, textureId: handle, color, blendMode,
+                            }), `legacy ${i}: submit`);
+                        });
+                        adapter.flush(7);
+                        equal(states.length, cases.length, 'legacy: jumlah draw');
+                        const pixel = new Uint8Array(4);
+                        cases.forEach(([handle, mode, , , blend, factors, constant, expected], i) => {
+                            const hint = `legacy draw ${i}, mode ${mode}`;
+                            equal(states[i][0], [blend, ...factors, constant], `${hint}: state`);
+                            check(states[i][1] === bindings.get(handle), `${hint}: binding tekstur`);
+                            gl.readPixels(i * 2, h - 1 - 5, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+                            check(pixel.every((v, c) => Math.abs(v - expected[c]) <= 1),
+                                `${hint}: ${pixel} != ${expected}`);
+                        });
+                        equal(state(), [false, ...standard, full], 'legacy: state akhir');
+                        check(gl.getParameter(gl.TEXTURE_BINDING_2D) === textures[0], 'legacy: binding akhir');
+                        // Tanpa binding baru, jangan lepas tekstur milik pemanggil.
+                        hooks.bindTexture(99);
+                        check(gl.getParameter(gl.TEXTURE_BINDING_2D) === textures[0], 'legacy: binding tidak tersedia');
+                        bindings.set(99, null);
+                        hooks.bindTexture(99);
+                        check(gl.getParameter(gl.TEXTURE_BINDING_2D) === null, 'legacy: lepas binding eksplisit');
+                        check(gl.getError() === gl.NO_ERROR, 'legacy: galat WebGL');
+                    } finally {
+                        adapter.dispose();
+                        textures.forEach(texture => gl.deleteTexture(texture));
+                        gl.deleteProgram(program);
+                    }
+                    return;
+                }
 
                 const events = [], draws = [], uploads = [], created = [], deleted = [];
                 const create = gl.createBuffer.bind(gl);
@@ -162,7 +235,8 @@ with sync_playwright() as playwright:
             const buffered = await render('buffered');
             equal(await render('fallback'), buffered, 'Framebuffer indexed fallback berbeda');
             equal(await render('arrays'), buffered, 'Framebuffer triangle arrays berbeda');
-            return 'Lulus: 3 jalur × 2 frame × 240 piksel RGBA; seluruh framebuffer identik per frame';
+            await render('legacy');
+            return 'Lulus: 3 jalur × 2 frame × 240 piksel RGBA identik per frame; 8 draw legacy (mode 0–4)';
         }''')
         print(result)
     finally:
