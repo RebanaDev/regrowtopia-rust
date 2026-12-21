@@ -52,6 +52,7 @@ const tileFunctions = [
 const [spriteAtlasId, spriteAtlasName] = [455, "geom_sprite_atlas_uv_pixels"];
 const spriteQuadName = "geom_sprite_atlas_unrotated_quad";
 const snappedQuadName = "geom_sprite_atlas_unrotated_snapped_quad";
+const rotatedQuadName = "geom_sprite_atlas_rotated_quad";
 const spriteQuadBufferName = "geom_sprite_atlas_quad_buffer";
 const [tileBoundsId, tileBoundsName] = [1099, "geom_tile_set_grid_bounds"];
 const [tileAnchorId, tileAnchorName] = [1725, "geom_tile_render_anchor"];
@@ -69,6 +70,7 @@ const expected = [
   spriteQuadBufferName,
   spriteQuadName,
   snappedQuadName,
+  rotatedQuadName,
   tileBoundsName,
   tileAnchorName,
   tileAdjustName,
@@ -189,6 +191,8 @@ const spriteQuadBytes = new Uint8Array(wasmExports.memory.buffer, spriteQuadBase
 const spriteQuadArgs = [100, 60, 2, 0.5, 32, 16, 2, 3, 1, 1, 128, 64, 256, 128, 1];
 const runSpriteQuad = (dst, args) => wasmExports[spriteQuadName](spriteQuadBase + dst, ...args);
 const runSnappedQuad = (dst, args, grid) => wasmExports[snappedQuadName](spriteQuadBase + dst, ...args, ...grid);
+const runRotatedQuad = (dst, args, rotation, snap, grid) =>
+  wasmExports[rotatedQuadName](spriteQuadBase + dst, ...args, ...rotation, Number(snap), ...grid);
 {
   const fixtures = [
     [1, spriteQuadArgs, [68, 56, 132, 64], [95 / 256, 79 / 128, 65 / 256, 65 / 128]],
@@ -247,6 +251,37 @@ const runSnappedQuad = (dst, args, grid) => wasmExports[snappedQuadName](spriteQ
     assert.deepEqual(spriteQuadBytes, expected, snappedQuadName);
   }
   console.log(`OK: ${snappedQuadName}, 1 fixture quad, ${invalidInputs.length} tanpa penulisan, dan 8 trap ABI.`);
+}
+{
+  const args = [3, -0.25, 1, 1, 3, 0.5, ...spriteQuadArgs.slice(6, 14), 0];
+  const grid = [1, 2, 3, 1];
+  const rotation = [1.25, 2.75, 1, 0];
+  const fixtures = [
+    [false, [[4.25, 4.5], [4.25, 7.5], [3.75, 7.5], [3.75, 4.5]]],
+    [true, [[4, 7.5], [4, 10.5], [3.5, 10.5], [3.5, 7.5]]],
+  ];
+  spriteQuadBytes.fill(0xa5);
+  assert.equal(runSpriteQuad(1, args), 1);
+  const expected = spriteQuadBytes.slice();
+  const view = new DataView(expected.buffer);
+  for (const [snap, corners] of fixtures) {
+    corners.forEach(([x, y], i) => {
+      view.setFloat32(1 + i * 16, x, true);
+      view.setFloat32(5 + i * 16, y, true);
+    });
+    spriteQuadBytes.fill(0xa5);
+    assert.equal(runRotatedQuad(1, args, rotation, snap, grid), 1);
+    assert.deepEqual(spriteQuadBytes, expected, rotatedQuadName);
+  }
+  const invalid = args.slice();
+  invalid[14] = 9;
+  assert.equal(runRotatedQuad(1, invalid, rotation, true, grid), 0);
+  assert.deepEqual(spriteQuadBytes, expected, rotatedQuadName);
+  for (const [dst, input] of [[-1, args], [17, args], [80, args], [17, invalid]]) {
+    assert.throws(() => runRotatedQuad(dst, input, rotation, true, grid), WebAssembly.RuntimeError);
+    assert.deepEqual(spriteQuadBytes, expected, rotatedQuadName);
+  }
+  console.log(`OK: ${rotatedQuadName}, ${fixtures.length} fixture quad, 1 tanpa penulisan, dan 4 trap ABI.`);
 }
 for (const [, name, args, expected] of pointTransformFunctions) {
   for (const dst of [0, 1, 24]) {
@@ -770,9 +805,14 @@ if (process.argv[2] === "--original-wat") {
     "1217: penjajaran kisi layar")
     .replace("call 363", "call $renderContext")
     .replace("call 1245", "call $f1245");
-  const zeroRotation = slice(batch1217,
-    /local\.get 2\s+f32\.load offset=8\s+local\.set 14[\s\S]*?local\.get 19\s+br 1 \(;@2;\)/,
-    "1217: rotasi nol");
+  // Salin instruksi posisi WAT, termasuk cabang nol, pengurangan pivot,
+  // dan urutan operasi f32. Hanya panggilan trig diganti agar kedua kernel
+  // menerima koefisien masukan yang sama; perhitungan trig tidak diuji di sini.
+  const rotationBlock = slice(batch1217,
+    /local\.get 2\s+f32\.load offset=8\s+local\.set 14[\s\S]*?\bend(?=\s+local\.set 18\s+local\.get 7\s+local\.get 17\s+f32\.store offset=64)/,
+    "1217: cabang rotasi")
+    .replace("call 386", "call $rotationCos")
+    .replace("call 382", "call $rotationSin");
   const xyStores = slice(batch1217,
     /local\.set 18\s+local\.get 7\s+local\.get 17\s+f32\.store offset=64[\s\S]*?local\.get 18\s+f32\.store\b(?! offset)/,
     "1217: posisi simpul");
@@ -792,6 +832,8 @@ if (process.argv[2] === "--original-wat") {
       unreachable
     end)
   (func $renderContext (result i32) i32.const 8192)
+  (func $rotationSin (param f32) (result f32) i32.const 1216 f32.load)
+  (func $rotationCos (param f32) (result f32) i32.const 1220 f32.load)
   (func $quadBatch (param i32 i32 i32 i32 i32 f32 i32)
     (local i32 i32 i32 i32 i32 i32 i32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f64)
     i32.const 6144 local.set 7
@@ -800,10 +842,7 @@ if (process.argv[2] === "--original-wat") {
     local.get 2 f32.load offset=12 local.set 17
     ${screenSnap}
     local.get 0 local.set 7
-    ${zeroRotation}
-      end
-      unreachable
-    end
+    ${rotationBlock}
     ${xyStores}
     ${uvStores})`;
   const functions = [
@@ -940,13 +979,23 @@ if (process.argv[2] === "--original-wat") {
       { gates: [1, 2], grid: grids[1] },
       ...grids.map((grid) => ({ gates: [1, 1], grid })),
     ];
-    const stats = {
-      [spriteQuadName]: { exact: 0, nan: 0, skipped: 0 },
-      [snappedQuadName]: { exact: 0, nan: 0, skipped: 0 },
-    };
-    for (const { gates: [globalGate, batchGate], grid } of modes) {
+    const rotations = [
+      null,
+      [0, 0, 1, 0], [1.25, 2.75, -1, -0], [-8.5, 7.25, 0.6, 0.8],
+      [2 ** 24, -(2 ** 24), 0.8, -0.6], [-0, -0, -0, -1],
+      [2 ** -149, -(2 ** -149), 2 ** -149, 1],
+      [Infinity, -3, 0, 1], [1, 2, NaN, Infinity],
+    ];
+    const stats = Object.fromEntries(
+      [spriteQuadName, snappedQuadName, `${rotatedQuadName} tanpa snap`, `${rotatedQuadName} dengan snap`]
+        .map((name) => [name, { exact: 0, nan: 0, skipped: 0 }]),
+    );
+    const scenarios = modes.flatMap((mode) => rotations.map((rotation) => ({ ...mode, rotation })));
+    for (const { gates: [globalGate, batchGate], grid, rotation } of scenarios) {
       const snap = globalGate === 1 && batchGate === 1;
-      const name = snap ? snappedQuadName : spriteQuadName;
+      const name = rotation ? `${rotatedQuadName} ${snap ? "dengan" : "tanpa"} snap`
+        : snap ? snappedQuadName : spriteQuadName;
+      rotation?.forEach((value, i) => view.setFloat32(pivot + 4 * i, value, true));
       const counts = stats[name];
       view.setUint8(8192 + 1796, globalGate);
       view.setUint8(8192 + 41, batchGate);
@@ -963,15 +1012,17 @@ if (process.argv[2] === "--original-wat") {
         for (let anchor = 0; anchor <= 8; anchor += 1) {
           for (const flips of [0, 1, 2, 3]) {
             for (const dst of [0, 1, 16]) {
-              const context = `WAT 455 → 1217: gerbang=${globalGate},${batchGate}, kisi=${grid}, profil=${p}, jangkar=${anchor}, flip=${flips}, dst=${dst}`;
+              const context = `WAT 455 → 1217: rotasi=${rotation}, gerbang=${globalGate},${batchGate}, kisi=${grid}, profil=${p}, jangkar=${anchor}, flip=${flips}, dst=${dst}`;
               batchBytes.fill(0xa5);
               spriteQuadBytes.fill(0xa5);
               const expected = spriteQuadBytes.slice();
-              original[spriteQuadName](image, x, y, col, row, scale, anchor, 255, 0, pivot,
+              // Sudut nonnol hanya memilih cabang; stub trig membaca koefisien di memori.
+              original[spriteQuadName](image, x, y, col, row, scale, anchor, 255, Number(!!rotation), pivot,
                 flips & 1, flips & 2, batch, inset);
               const wrote = sx !== 0 || sy !== 0;
               const args = [...profile.slice(0, 9), flips, iw, ih, tw, th, anchor];
-              const status = snap ? runSnappedQuad(dst, args, grid) : runSpriteQuad(dst, args);
+              const status = rotation ? runRotatedQuad(dst, args, rotation, snap, grid)
+                : snap ? runSnappedQuad(dst, args, grid) : runSpriteQuad(dst, args);
               assert.equal(status, Number(wrote), context);
               if (!wrote) {
                 assert.ok(batchBytes.every((value) => value === 0xa5), context);

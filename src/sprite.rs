@@ -15,6 +15,16 @@ pub struct AtlasSprite {
     pub anchor: i32,
 }
 
+/// Pivot dalam koordinat layar dan koefisien rotasi yang disediakan pemanggil.
+/// Untuk mengikuti WAT 1217, hitung koefisien dari `(derajat * PI) / 180`
+/// dengan kedua operasi dalam f32. Kernel ini tidak menghitung trigonometrinya.
+#[derive(Clone, Copy, Debug)]
+pub struct SpriteRotation {
+    pub pivot: [f32; 2],
+    pub sin: f32,
+    pub cos: f32,
+}
+
 impl AtlasSprite {
     /// Keluarkan empat simpul `[x, y, u, v]` dalam urutan batch WAT 1217:
     /// kiri-atas, kanan-atas, kanan-bawah, kiri-bawah (tanpa mengurutkan ulang
@@ -26,7 +36,7 @@ impl AtlasSprite {
     /// tekstur nonpositif menghasilkan `None`.
     #[must_use]
     pub fn unrotated_quad(self) -> Option<[[f32; 4]; 4]> {
-        self.quad(None)
+        self.quad(None, None)
     }
 
     /// Jalur tanpa rotasi dengan penjajaran ke kisi layar WAT 1217 aktif.
@@ -39,15 +49,27 @@ impl AtlasSprite {
         pixels: [i32; 2],
         units: [i32; 2],
     ) -> Option<[[f32; 4]; 4]> {
-        let [px, py] = pixels;
-        let [ux, uy] = units;
-        self.quad(Some([
-            screen_grid_factor(px, ux),
-            screen_grid_factor(py, uy),
-        ]))
+        self.quad(Some([pixels, units]), None)
     }
 
-    fn quad(self, grid: Option<[f32; 2]>) -> Option<[[f32; 4]; 4]> {
+    /// Cabang rotasi WAT 1217; untuk sudut ±0 gunakan jalur tanpa rotasi.
+    /// `grid`, jika diisi, berisi `[pixels, units]` seperti pada jalur tanpa rotasi.
+    /// Snap diterapkan ke empat tepi sebelum rotasi, bukan ke pivot atau hasilnya.
+    /// Aturan `None`, urutan simpul, dan UV sama dengan jalur tanpa rotasi.
+    #[must_use]
+    pub fn rotated_quad(
+        self,
+        rotation: SpriteRotation,
+        grid: Option<[[i32; 2]; 2]>,
+    ) -> Option<[[f32; 4]; 4]> {
+        self.quad(grid, Some(rotation))
+    }
+
+    fn quad(
+        self,
+        grid: Option<[[i32; 2]; 2]>,
+        rotation: Option<SpriteRotation>,
+    ) -> Option<[[f32; 4]; 4]> {
         if self.scale == [0.0; 2]
             || self.image_size.into_iter().any(|size| size <= 0)
             || self.texture_size.into_iter().any(|size| size <= 0)
@@ -72,12 +94,29 @@ impl AtlasSprite {
         let [w, h] = self.cell_size;
         let mut horizontal = axis_bounds(x, w, sx, ax, self.anchor == 0);
         let mut vertical = axis_bounds(y, h, sy, ay, self.anchor == 0);
-        if let Some([gx, gy]) = grid {
+        if let Some([[px, py], [ux, uy]]) = grid {
+            let gx = screen_grid_factor(px, ux);
+            let gy = screen_grid_factor(py, uy);
             horizontal = horizontal.map(|edge| snap_edge(edge, gx));
             vertical = vertical.map(|edge| snap_edge(edge, gy));
         }
         let [left, right] = horizontal;
         let [top, bottom] = vertical;
+        let mut corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
+        if let Some(SpriteRotation {
+            pivot: [px, py],
+            sin,
+            cos,
+        }) = rotation
+        {
+            corners = corners.map(|[x, y]| {
+                let dx = x - px;
+                let dy = y - py;
+                // Ikuti pengelompokan f32 WAT: pivot + (produk + produk).
+                // Negasi sinus terjadi sebelum perkalian; jangan gunakan FMA.
+                [px + (dx * cos + dy * -sin), py + (dx * sin + cos * dy)]
+            });
+        }
         let [u0, v0, u1, v1] =
             crate::geom::sprite_atlas_uv_pixels(self.cell_size, self.cell, self.inset, self.flip);
         let [iw, ih] = self.image_size.map(|n| n as f32);
@@ -90,12 +129,12 @@ impl AtlasSprite {
         let u1 = u_ratio * (u1 / iw);
         let v0 = v_ratio * ((ih - v0) / ih) + (1.0 - v_ratio);
         let v1 = 1.0 - v_ratio * (v1 / ih);
-        Some([
-            [left, top, u0, v0],
-            [right, top, u1, v0],
-            [right, bottom, u1, v1],
-            [left, bottom, u0, v1],
-        ])
+        let uv = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+        Some(core::array::from_fn(|i| {
+            let [x, y] = corners[i];
+            let [u, v] = uv[i];
+            [x, y, u, v]
+        }))
     }
 }
 
@@ -214,6 +253,47 @@ mod tests {
         assert_eq!(
             xy([2, 2], [1, -1]),
             [[2.5, -1.0], [-1.5, -1.0], [-1.5, -1.0], [2.5, -1.0]]
+        );
+    }
+
+    #[test]
+    fn rotasi_memakai_pivot_eksplisit_dan_mempertahankan_uv() {
+        let input = sprite();
+        let rotation = SpriteRotation {
+            pivot: [90.0, 50.0],
+            sin: 1.0,
+            cos: 0.0,
+        };
+        let original = input.unrotated_quad().unwrap();
+        let rotated = input.rotated_quad(rotation, None).unwrap();
+        assert_eq!(
+            rotated.map(|[x, y, _, _]| [x, y]),
+            [[84.0, 28.0], [84.0, 92.0], [76.0, 92.0], [76.0, 28.0]]
+        );
+        let uv_bits = |quad: [[f32; 4]; 4]| quad.map(|[_, _, u, v]| [u.to_bits(), v.to_bits()]);
+        assert_eq!(uv_bits(rotated), uv_bits(original));
+    }
+
+    #[test]
+    fn rotasi_membulatkan_tepi_sebelum_pivot_tanpa_membulatkan_hasil() {
+        let input = AtlasSprite {
+            position: [3.0, -0.25],
+            scale: [1.0; 2],
+            cell_size: [3.0, 0.5],
+            anchor: 0,
+            ..sprite()
+        };
+        let rotation = SpriteRotation {
+            pivot: [1.25, 2.75],
+            sin: 1.0,
+            cos: 0.0,
+        };
+        let quad = input
+            .rotated_quad(rotation, Some([[1, 2], [3, 1]]))
+            .unwrap();
+        assert_eq!(
+            quad.map(|[x, y, _, _]| [x, y]),
+            [[4.0, 7.5], [4.0, 10.5], [3.5, 10.5], [3.5, 7.5]]
         );
     }
 

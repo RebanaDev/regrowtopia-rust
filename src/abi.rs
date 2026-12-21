@@ -148,6 +148,7 @@ pub extern "C" fn geom_sprite_atlas_unrotated_quad(
             [[image_width, image_height], [texture_width, texture_height]],
         ),
         None,
+        None,
     )
 }
 
@@ -189,6 +190,58 @@ pub extern "C" fn geom_sprite_atlas_unrotated_snapped_quad(
             [[image_width, image_height], [texture_width, texture_height]],
         ),
         Some([[pixels_x, pixels_y], [units_x, units_y]]),
+        None,
+    )
+}
+
+/// Tulis quad atlas pada cabang rotasi WAT 1217. Pemanggil menyediakan pivot
+/// dan koefisien sinus/kosinus. `snap != 0` membulatkan tepi sebelum rotasi.
+/// Kontrak penulisan dan pemeriksaan alamat sama dengan jalur tanpa rotasi.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_sprite_atlas_rotated_quad(
+    out: usize,
+    x: f32,
+    y: f32,
+    scale_x: f32,
+    scale_y: f32,
+    cell_width: f32,
+    cell_height: f32,
+    column: i32,
+    row: i32,
+    inset: i32,
+    flips: u32,
+    image_width: i32,
+    image_height: i32,
+    texture_width: i32,
+    texture_height: i32,
+    anchor: i32,
+    pivot_x: f32,
+    pivot_y: f32,
+    sin: f32,
+    cos: f32,
+    snap: u32,
+    pixels_x: i32,
+    pixels_y: i32,
+    units_x: i32,
+    units_y: i32,
+) -> u32 {
+    write_sprite_quad(
+        out,
+        sprite_input(
+            [x, y],
+            [scale_x, scale_y],
+            [cell_width, cell_height],
+            [column, row],
+            [inset, anchor],
+            flips,
+            [[image_width, image_height], [texture_width, texture_height]],
+        ),
+        (snap != 0).then_some([[pixels_x, pixels_y], [units_x, units_y]]),
+        Some(crate::sprite::SpriteRotation {
+            pivot: [pivot_x, pivot_y],
+            sin,
+            cos,
+        }),
     )
 }
 
@@ -218,11 +271,13 @@ fn write_sprite_quad(
     out: usize,
     sprite: crate::sprite::AtlasSprite,
     grid: Option<[[i32; 2]; 2]>,
+    rotation: Option<crate::sprite::SpriteRotation>,
 ) -> u32 {
     let out = rect_buffer_ptr(&raw mut SPRITE_QUAD_BUFFER, out, 64).cast::<[[f32; 4]; 4]>();
-    let quad = match grid {
-        Some([pixels, units]) => sprite.unrotated_snapped_quad(pixels, units),
-        None => sprite.unrotated_quad(),
+    let quad = match (rotation, grid) {
+        (Some(rotation), grid) => sprite.rotated_quad(rotation, grid),
+        (None, Some([pixels, units])) => sprite.unrotated_snapped_quad(pixels, units),
+        (None, None) => sprite.unrotated_quad(),
     };
     let Some(quad) = quad else {
         return 0;
