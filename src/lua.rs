@@ -221,6 +221,7 @@ impl LuaSandbox {
         globals.set("__hooks", lua.create_table()?)?;
         globals.set("__ui_elements", lua.create_table()?)?;
         globals.set("__proton_elements", lua.create_table()?)?;
+        globals.set("__timer_next", 1u32)?;
 
         // ===== Host API =====
         let host_table = lua.create_table()?;
@@ -760,13 +761,13 @@ impl LuaSandbox {
             lua.create_function(move |ctx, (_id, props): (Value, rlua::Table)| {
                 let _h = host_p13.borrow();
                 let globals = ctx.globals();
-                let instances: rlua::Table = globals.get("__component_instances")?;
+                let elements: rlua::Table = globals.get("__proton_elements")?;
                 match _id {
                     Value::Integer(n) => {
-                        instances.set(n as u32, props)?;
+                        elements.set(n as u32, props)?;
                     }
                     Value::String(s) => {
-                        instances.set(s.to_string_lossy().to_string(), props)?;
+                        elements.set(s.to_string_lossy().to_string(), props)?;
                     }
                     _ => {}
                 }
@@ -918,7 +919,7 @@ impl LuaSandbox {
                 if let Ok(Some(event_table)) = hooks.get::<_, Option<rlua::Table>>(_event.clone()) {
                     for pair in event_table.pairs::<String, Function>() {
                         let (_k, cb) = pair?;
-                        let _ = cb.call::<_, ()>((_args.clone(),));
+                        cb.call::<_, ()>((_args.clone(),))?;
                     }
                 }
                 Ok(())
@@ -967,28 +968,40 @@ impl LuaSandbox {
                 Ok(())
             })?,
         )?;
+        let host_s_every = Rc::clone(&host);
         let sleep_every = sleep_until.clone();
         script_table.set(
             "Every",
-            lua.create_function(move |ctx, (_ms, callback): (f64, Function)| {
+            lua.create_function(move |ctx, (ms, callback): (f64, Function)| {
                 let _sleep = sleep_every.clone();
+                let now = host_s_every.borrow().now_ms();
+                let timer = ctx.create_table()?;
+                timer.set("callback", callback)?;
+                timer.set("due", now + ms)?;
+                timer.set("interval", ms)?;
                 let globals = ctx.globals();
                 let callbacks: rlua::Table = globals.get("__timer_callbacks")?;
-                let timer_id: u32 = callbacks.raw_len() as u32 + 1;
-                callbacks.set(timer_id, callback)?;
+                let timer_id: u32 = globals.get::<_, u32>("__timer_next")?;
+                globals.set("__timer_next", timer_id + 1)?;
+                callbacks.set(timer_id, timer)?;
                 Ok(timer_id)
             })?,
         )?;
-        let _host_s4 = Rc::clone(&host);
+        let host_s_after = Rc::clone(&host);
         let sleep_after = sleep_until.clone();
         script_table.set(
             "After",
-            lua.create_function(move |ctx, (_ms, callback): (f64, Function)| {
+            lua.create_function(move |ctx, (ms, callback): (f64, Function)| {
                 let _sleep = sleep_after.clone();
+                let now = host_s_after.borrow().now_ms();
+                let timer = ctx.create_table()?;
+                timer.set("callback", callback)?;
+                timer.set("due", now + ms)?;
                 let globals = ctx.globals();
                 let callbacks: rlua::Table = globals.get("__timer_callbacks")?;
-                let timer_id: u32 = callbacks.raw_len() as u32 + 1;
-                callbacks.set(timer_id, callback)?;
+                let timer_id: u32 = globals.get::<_, u32>("__timer_next")?;
+                globals.set("__timer_next", timer_id + 1)?;
+                callbacks.set(timer_id, timer)?;
                 Ok(timer_id)
             })?,
         )?;
@@ -1054,6 +1067,8 @@ impl LuaSandbox {
 
     /// Jalankan satu tik update (timer + komponen).
     pub fn update(&mut self, _dt_ms: f64) -> Result<LuaStatus, LuaError> {
+        let now = self.host.borrow().now_ms();
+
         // Cek sleep deadline.
         {
             let sl = self.sleep_until.borrow();
@@ -1062,11 +1077,43 @@ impl LuaSandbox {
             }
         }
 
-        // Panggil hook OnUpdate yang terdaftar dari skrip Lua (timer + komponen).
+        // Proses timer yang sudah jatuh tempo (callback, due, interval).
         let globals = self.lua.globals();
+        let callbacks: rlua::Table = globals.get("__timer_callbacks")?;
+        let mut expired: Vec<(u32, Function, Option<f64>)> = Vec::new();
+        for pair in callbacks.clone().pairs::<u32, rlua::Table>() {
+            let (id, timer) = pair?;
+            let due: f64 = timer.get("due")?;
+            if due <= now {
+                let callback: Function = timer.get("callback")?;
+                let interval: Option<f64> = timer.get("interval")?;
+                expired.push((id, callback, interval));
+            }
+        }
+        expired.sort_by_key(|(id, _, _)| *id);
+        for (id, callback, interval) in expired {
+            match callback.call::<_, ()>((id,)) {
+                Ok(()) => {
+                    if let Some(ms) = interval {
+                        let timer: rlua::Table = callbacks.get(id)?;
+                        timer.set("due", now + ms)?;
+                    } else {
+                        let _ = callbacks.raw_set(id, Value::Nil);
+                    }
+                }
+                Err(err) => {
+                    // Timer error menghapus timer dan dilaporkan, seperti runtime asli.
+                    let _ = callbacks.raw_set(id, Value::Nil);
+                    let log: Function = globals.get("Log")?;
+                    let _ = log.call::<_, ()>((format!("Timer error: {err}"),));
+                }
+            }
+        }
+
+        // Panggil hook OnUpdate yang terdaftar dari skrip Lua (komponen).
         let run_hook: Function = globals.get("RunHook")?;
         let args = self.lua.create_table()?;
-        let _ = run_hook.call::<_, ()>(("OnUpdate", args));
+        run_hook.call::<_, ()>(("OnUpdate", args))?;
 
         Ok(self.status)
     }
@@ -1206,5 +1253,135 @@ mod tests {
                 name
             );
         }
+    }
+
+    /// Host dengan waktu berjalan untuk menguji timer.
+    #[derive(Debug)]
+    struct ClockHost {
+        now: RefCell<f64>,
+    }
+
+    impl LuaHost for ClockHost {
+        fn now_ms(&self) -> f64 {
+            *self.now.borrow()
+        }
+        fn on_proton_event(&self, _id: &str, _event: &str, _value: f64) -> bool {
+            false
+        }
+        fn on_ui_event(&self, _id: &str, _event: &str, _value: f64) -> bool {
+            false
+        }
+        fn on_input(&self, _kind: InputType, _x: f64, _y: f64) -> bool {
+            false
+        }
+        fn get_screen(&self) -> Screen {
+            Screen {
+                width: 800.0,
+                height: 600.0,
+            }
+        }
+        fn get_settings(&self) -> ClientSettings {
+            ClientSettings::default()
+        }
+        fn get_players(&self) -> Vec<PlayerInfo> {
+            Vec::new()
+        }
+        fn get_local(&self) -> LocalPlayer {
+            LocalPlayer {
+                netid: 0,
+                name: String::new(),
+                pos: PlayerPos { x: 0.0, y: 0.0 },
+            }
+        }
+        fn log(&self, _message: &str) {}
+    }
+
+    #[test]
+    fn timer_every_dijalankan_update() {
+        let host = Rc::new(RefCell::new(ClockHost {
+            now: RefCell::new(0.0),
+        }));
+        let config = LuaSandboxConfig {
+            name: "timer".into(),
+            source: r#"
+                hits = 0
+                Script.Every(10, function() hits = hits + 1 end)
+            "#
+            .into(),
+            start_time_ms: 0.0,
+        };
+        let mut sandbox = LuaSandbox::new(config, host.clone()).unwrap();
+        sandbox.load_script().unwrap();
+        // 3 tik x 25 ms, timer 10 ms: satu kali per tik yang jatuh tempo.
+        for _ in 0..3 {
+            *host.borrow().now.borrow_mut() += 25.0;
+            sandbox.update(25.0).unwrap();
+        }
+        let hits: i64 = sandbox.lua.globals().get("hits").unwrap();
+        assert_eq!(hits, 3, "timer harus berjalan tiap tik, hits={hits}");
+    }
+
+    #[test]
+    fn timer_after_hanya_sekali() {
+        let host = Rc::new(RefCell::new(ClockHost {
+            now: RefCell::new(0.0),
+        }));
+        let config = LuaSandboxConfig {
+            name: "after".into(),
+            source: r#"
+                hits = 0
+                Script.After(10, function() hits = hits + 1 end)
+            "#
+            .into(),
+            start_time_ms: 0.0,
+        };
+        let mut sandbox = LuaSandbox::new(config, host.clone()).unwrap();
+        sandbox.load_script().unwrap();
+        for _ in 0..4 {
+            *host.borrow().now.borrow_mut() += 25.0;
+            sandbox.update(25.0).unwrap();
+        }
+        let hits: i64 = sandbox.lua.globals().get("hits").unwrap();
+        assert_eq!(hits, 1, "Script.After harus sekali saja, hits={hits}");
+    }
+
+    #[test]
+    fn error_callback_diteruskan_update() {
+        let host: Rc<RefCell<dyn LuaHost>> = Rc::new(RefCell::new(TestHost));
+        let config = LuaSandboxConfig {
+            name: "err".into(),
+            source: r#"
+                AddHook('OnUpdate', 'boom', function() error('meledak') end)
+            "#
+            .into(),
+            start_time_ms: 0.0,
+        };
+        let mut sandbox = LuaSandbox::new(config, host).unwrap();
+        sandbox.load_script().unwrap();
+        let result = sandbox.update(16.0);
+        assert!(
+            result.is_err(),
+            "error callback harus diteruskan, bukan dibungkam"
+        );
+    }
+
+    #[test]
+    fn proton_set_get_konsisten() {
+        let host: Rc<RefCell<dyn LuaHost>> = Rc::new(RefCell::new(TestHost));
+        let config = LuaSandboxConfig {
+            name: "setget".into(),
+            source: r#"
+                Proton.Panel("meter", {value=0})
+                assert(Proton.Set("meter", {value=7}) == true)
+                local el = Proton.Get("meter")
+                assert(el and el.value == 7, "Proton.Set harus terbaca via Proton.Get")
+            "#
+            .into(),
+            start_time_ms: 0.0,
+        };
+        let mut sandbox = LuaSandbox::new(config, host).unwrap();
+        sandbox
+            .load_script()
+            .expect("Proton.Set/Get harus konsisten");
     }
 }
