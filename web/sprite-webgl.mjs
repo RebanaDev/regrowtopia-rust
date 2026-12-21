@@ -11,27 +11,36 @@ function legacyBlend(gl, src, dst, state) {
 
 /**
  * Kendali pass opt-in per konteks; teruskan sebagai `pass` ke kait material.
- * Pemanggil menyiapkan framebuffer, tekstur RGBA level 0, ukuran, program, dan
- * capture sumber. Jangan ubah attachment selama pass. `reuseAttachment` hanya
- * untuk framebuffer yang sudah lengkap dengan attachment dan ukuran yang sama.
- * `begin` tidak membersihkan target. Untuk `beginAlpha`, siapkan capture sebelum
- * memanggilnya; callback sinkron hanya menggambar ke target aktif tanpa mengubah
- * binding framebuffer, color mask, scissor, atau siklus pass. Tutup pass yang
- * berhasil dengan `end()` (misalnya di `finally`). `compatMode` mengembalikan
- * mode kompatibilitas hidup dan tidak boleh melempar.
- * Tidak mencakup alokasi/resize, capture 3173, shader 1416, matriks fixed-function,
- * cache kompatibilitas, atau setup konteks/platform. Buang kendali bila konteks hilang.
+ * `begin` dan `beginAlpha` menerima target milik pemanggil. Jangan ubah attachment
+ * selama pass; `reuseAttachment` hanya untuk attachment lengkap dengan ukuran sama.
+ * `begin` tidak membersihkan target. Siapkan capture sendiri untuk `beginAlpha`.
+ * `beginCapturedAlpha(drawCapture)` menyalin viewport dari framebuffer baca yang
+ * sedang terikat, lalu membuka pass dengan target internal. Hasilnya {texture,
+ * width, height} atau false; tekstur tujuan hanya boleh disampel setelah `end()`
+ * dan isinya dapat berubah pada pass berikutnya. Jangan ubah/hapus tekstur internal.
+ * Seperti WAT, alokasi/copy memanggil getError; masuk dengan antrean galat GL kosong.
+ * Callback sinkron menerima (teksturCapture, lebar, tinggi) pada jalur terkelola.
+ * Pemanggil menyiapkan program dan draw; callback tidak boleh mengubah binding
+ * framebuffer, color mask, scissor, atau siklus pass. Tutup pass yang berhasil
+ * dengan `end()` (misalnya di `finally`), lalu panggil `dispose()` saat selesai.
+ * `compatMode` membaca mode hidup dan tidak boleh melempar. Shader 1416/1704,
+ * matriks fixed-function, dan cache/platform tetap di luar adapter.
  */
 export function createLegacySpritePass(gl, { compatMode = () => 0 } = {}) {
     // WebGL 2: jangan ikut mengubah binding framebuffer baca.
     const target = gl.DRAW_FRAMEBUFFER ?? gl.FRAMEBUFFER;
     let saved;
     let passFlags = 0;
+    let disposed = false;
+    let framebuffer;
+    let reuseAttachment = false;
+    const capture = { width: 0, height: 0 };
+    const output = { width: 0, height: 0 };
     const renderState = () => ({ passActive: saved ? 1 : 0, passFlags, compatMode: compatMode() });
     const mask = (r, g, b, a) => gl.colorMask(r, g, b, a);
     const enable = (cap, value) => value ? gl.enable(cap) : gl.disable(cap);
     function begin({ framebuffer, texture, width, height, reuseAttachment = false }) {
-        if (saved || !framebuffer || !texture || !Number.isInteger(width) || !Number.isInteger(height) ||
+        if (disposed || saved || !framebuffer || !texture || !Number.isInteger(width) || !Number.isInteger(height) ||
             width <= 0 || height <= 0 || width > 0x7fffffff || height > 0x7fffffff) return false;
         // WAT 1417: kegagalan kelengkapan hanya memulihkan binding framebuffer.
         const previous = gl.getParameter(gl.FRAMEBUFFER_BINDING);
@@ -104,7 +113,68 @@ export function createLegacySpritePass(gl, { compatMode = () => 0 } = {}) {
         }
         return true;
     }
-    return { begin, beginAlpha, end, renderState };
+    function resize(image, width, height, format, filter) {
+        if (image.width === width && image.height === height) return true;
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+        gl.texImage2D(gl.TEXTURE_2D, 0, format, width, height, 0, format, gl.UNSIGNED_BYTE, null);
+        if (gl.getError() !== gl.NO_ERROR) return false;
+        image.width = width;
+        image.height = height;
+        return true;
+    }
+    function copyCapture(x, y, width, height) {
+        // WAT 3173: RGB/LINEAR, salin viewport tanpa membalik koordinat Y.
+        const previous = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        capture.texture ??= gl.createTexture();
+        if (!capture.texture) return false;
+        gl.bindTexture(gl.TEXTURE_2D, capture.texture);
+        try {
+            if (!resize(capture, width, height, gl.RGB, gl.LINEAR)) return false;
+            gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, x, y, width, height);
+        } finally {
+            gl.bindTexture(gl.TEXTURE_2D, previous);
+        }
+        return gl.getError() === gl.NO_ERROR;
+    }
+    function beginCapturedAlpha(drawCapture) {
+        if (disposed || saved || typeof drawCapture !== "function") return false;
+        const [x, y, width, height] = gl.getParameter(gl.VIEWPORT);
+        if (x < 0 || y < 0 || width <= 0 || height <= 0 || width * height > 8_388_608) return false;
+        if (!copyCapture(x, y, width, height)) return false;
+
+        // WAT 5937: target RGBA/NEAREST terpisah; resize membatalkan reuse FBO.
+        output.texture ??= gl.createTexture();
+        if (!output.texture) return false;
+        const previous = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        gl.bindTexture(gl.TEXTURE_2D, output.texture);
+        try {
+            if (output.width !== width || output.height !== height) reuseAttachment = false;
+            if (!resize(output, width, height, gl.RGBA, gl.NEAREST)) return false;
+        } finally {
+            gl.bindTexture(gl.TEXTURE_2D, previous);
+        }
+        // WAT 1417: buat FBO hanya saat dibutuhkan; attachment diperiksa oleh begin.
+        framebuffer ??= gl.createFramebuffer();
+        if (!framebuffer) return false;
+        const texture = output.texture;
+        if (!beginAlpha({ framebuffer, texture, width, height, reuseAttachment }, () => {
+            reuseAttachment = true;
+            drawCapture(capture.texture, width, height);
+        })) return false;
+        return { texture, width, height };
+    }
+    function dispose() {
+        if (disposed) return;
+        end();
+        disposed = true;
+        if (framebuffer) gl.deleteFramebuffer(framebuffer);
+        if (capture.texture) gl.deleteTexture(capture.texture);
+        if (output.texture) gl.deleteTexture(output.texture);
+    }
+    return { begin, beginAlpha, beginCapturedAlpha, end, renderState, dispose };
 }
 
 /**
