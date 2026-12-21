@@ -1036,6 +1036,7 @@ impl LuaSandbox {
 
         // ===== Sleep =====
         let sleep_sleep = sleep_until.clone();
+        let host_sleep = Rc::clone(&host);
         globals.set(
             "Sleep",
             lua.create_function(move |_, ms: f64| {
@@ -1043,7 +1044,7 @@ impl LuaSandbox {
                 if ms < 0.0 {
                     *sl = None; // tunggu selamanya
                 } else {
-                    *sl = Some(ms);
+                    *sl = Some(host_sleep.borrow().now_ms() + ms);
                 }
                 Ok(())
             })?,
@@ -1077,12 +1078,11 @@ impl LuaSandbox {
     pub fn update(&mut self, _dt_ms: f64) -> Result<LuaStatus, LuaError> {
         let now = self.host.borrow().now_ms();
 
-        // Cek sleep deadline.
+        // Cek sleep deadline: skrip selesai bila tenggat terlampaui.
+        if let Some(deadline) = *self.sleep_until.borrow()
+            && now >= deadline
         {
-            let sl = self.sleep_until.borrow();
-            if let Some(_sleep_ms) = *sl {
-                let _ = _sleep_ms;
-            }
+            self.status = LuaStatus::Finished;
         }
 
         // Proses timer yang sudah jatuh tempo (callback, due, interval).
@@ -1378,6 +1378,24 @@ mod tests {
         }
         let hits: i64 = sandbox.lua.globals().get("hits").unwrap();
         assert_eq!(hits, 1, "Script.After harus sekali saja, hits={hits}");
+    }
+
+    #[test]
+    fn sleep_selesai_setelah_tenggat() {
+        let host = Rc::new(RefCell::new(ClockHost {
+            now: RefCell::new(0.0),
+        }));
+        let config = LuaSandboxConfig {
+            name: "sleep".into(),
+            source: "Sleep(50)".into(),
+            start_time_ms: 0.0,
+        };
+        let mut sandbox = LuaSandbox::new(config, host.clone()).unwrap();
+        sandbox.load_script().unwrap();
+        *host.borrow().now.borrow_mut() += 10.0;
+        assert_eq!(sandbox.update(10.0).unwrap(), LuaStatus::Running);
+        *host.borrow().now.borrow_mut() += 50.0;
+        assert_eq!(sandbox.update(50.0).unwrap(), LuaStatus::Finished);
     }
 
     #[test]
