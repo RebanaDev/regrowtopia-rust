@@ -4,9 +4,38 @@ cargo build --locked --release --target wasm32-unknown-unknown --features sprite
 python scripts/test-sprite-webgl.py http://127.0.0.1:8765
 """
 
+import os
+import re
+import struct
 import sys
+from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+
+
+def original_composite():
+    # Ambil GLSL 1704 dan quad 5937 dari segmen pasif yang dimuat ke memori.
+    default = Path(__file__).resolve().parents[2] / 'decompiled/regrowtopia.wat'
+    wat = Path(os.environ.get('REGROWTOPIA_ORIGINAL_WAT', default)).read_text(encoding='utf-8')
+    segments = {}
+    for address, offset, size, index in re.findall(
+        r'i32.const (\d+)\s+i32.const (\d+)\s+i32.const (\d+)\s+memory.init (\d+)\b', wat
+    ):
+        segments.setdefault(int(index), (int(address), int(offset), int(size)))
+    memory = bytearray(324744)
+    for index in (0, 6, 7, 8, 9, 10, 11):
+        address, offset, size = segments[index]
+        text = re.search(rf'^  \(data \(;{index};\) "(.*)"\)$', wat, re.M)[1].encode('latin1')
+        data = re.sub(rb'\\([0-9a-f]{2}|.)', lambda m: bytes.fromhex(m[1].decode()) if len(m[1]) == 2
+                      else {b'n': b'\n', b'r': b'\r', b't': b'\t'}.get(m[1], m[1]), text)
+        assert len(data) == size
+        size = min(size, len(memory) - address)
+        memory[address:address + size] = data[offset:offset + size]
+    def string(address):
+        return memory[address:memory.index(0, address)].decode()
+    prefix = string(204116)
+    return [prefix + string(202520), prefix + string(185932),
+            struct.unpack_from('<66f', memory, 324480)]
 
 
 with sync_playwright() as playwright:
@@ -17,7 +46,7 @@ with sync_playwright() as playwright:
         page = browser.new_page()
         page.goto(sys.argv[1])
         page.wait_for_load_state("networkidle")
-        result = page.evaluate('''async () => {
+        result = page.evaluate('''async ([originalVertex, originalFragment, originalQuad]) => {
             const { createSpriteWebGL, createLegacySpriteMaterialHooks, createLegacySpritePass } =
                 await import('/web/sprite-webgl.mjs');
             const path = '/target/sprite-webgl/wasm32-unknown-unknown/release/regrowtopia_rust.wasm';
@@ -166,7 +195,7 @@ with sync_playwright() as playwright:
                         restored();
                         check(gl.getError() === gl.NO_ERROR, 'pass: galat WebGL');
 
-                        // Pakai shader fixture yang sama, bukan implementasi shader 1416.
+                        // Pertahankan pengujian jalur callback kustom dengan shader sprite fixture.
                         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
                         let source, output;
                         for (const [x, y, width, height, red] of [[3, 4, 7, 5, 140], [2, 1, 7, 5, 90], [1, 2, 9, 3, 200]]) {
@@ -410,8 +439,163 @@ with sync_playwright() as playwright:
             await render('legacy', { passActive: 1, passFlags: 129, compatMode: 2 });
             await render('legacy', { passActive: 129, passFlags: 129 });
             await render('pass');
-            return 'Lulus: 3 jalur × 2 frame × 240 piksel RGBA; 5 state × 8 draw legacy; pass normal/alpha dan 3 frame capture';
-        }''')
+
+            function compareComposite(api) {
+                const canvas = Object.assign(document.createElement('canvas'), { width: 16, height: 12 });
+                const gl = canvas.getContext(api, { antialias: false, premultipliedAlpha: false });
+                check(gl, `${api}: konteks`);
+                const is2 = api === 'webgl2';
+                const ext = is2 ? null : gl.getExtension('OES_vertex_array_object');
+                const bindVao = v => is2 ? gl.bindVertexArray(v) : ext.bindVertexArrayOES(v);
+                const vaoBinding = is2 ? gl.VERTEX_ARRAY_BINDING : ext.VERTEX_ARRAY_BINDING_OES;
+                const vao = is2 ? gl.createVertexArray() : ext.createVertexArrayOES();
+                const pass = createLegacySpritePass(gl);
+                const reference = gl.createProgram();
+                for (const [type, source] of [[gl.VERTEX_SHADER, originalVertex], [gl.FRAGMENT_SHADER, originalFragment]]) {
+                    const shader = gl.createShader(type);
+                    gl.shaderSource(shader, source);
+                    gl.compileShader(shader);
+                    check(gl.getShaderParameter(shader, gl.COMPILE_STATUS), gl.getShaderInfoLog(shader));
+                    gl.attachShader(reference, shader);
+                    gl.deleteShader(shader);
+                }
+                ['aQuad', 'aMaterial', 'aMaskUV'].forEach((name, i) => gl.bindAttribLocation(reference, i, name));
+                gl.linkProgram(reference);
+                check(gl.getProgramParameter(reference, gl.LINK_STATUS), gl.getProgramInfoLog(reference));
+                const buffer = gl.createBuffer();
+                bindVao(vao);
+                gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+                gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(originalQuad), gl.STREAM_DRAW);
+                [4, 4, 3].forEach((size, i) => {
+                    gl.enableVertexAttribArray(i);
+                    gl.vertexAttribPointer(i, size, gl.FLOAT, false, 44, i * 16);
+                });
+                gl.useProgram(reference);
+                const uniform = name => gl.getUniformLocation(reference, name);
+                gl.uniform1i(uniform('uScene'), 0);
+                gl.uniform1f(uniform('uCaptured'), 1);
+                gl.disable(gl.DITHER);
+                const src = gl.createTexture(), local = gl.createTexture(), sentinel = gl.createTexture();
+                const fbo = gl.createFramebuffer(), inspect = gl.createFramebuffer();
+                const sampler = is2 ? gl.createSampler() : null;
+                function image(texture, w, h, data) {
+                    gl.bindTexture(gl.TEXTURE_2D, texture);
+                    for (const key of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, key, gl.CLAMP_TO_EDGE);
+                    for (const key of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, key, gl.LINEAR);
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+                }
+                const read = (x, y, w, h) => {
+                    const bytes = new Uint8Array(w * h * 4);
+                    gl.readPixels(x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+                    return bytes;
+                };
+                const factors = () => [gl.BLEND_SRC_RGB, gl.BLEND_DST_RGB, gl.BLEND_SRC_ALPHA, gl.BLEND_DST_ALPHA]
+                    .map(p => gl.getParameter(p));
+                const state = () => [gl.VIEWPORT, gl.SCISSOR_BOX, gl.COLOR_WRITEMASK].map(p => [...gl.getParameter(p)])
+                    .concat([factors(), [gl.BLEND, gl.CULL_FACE, gl.DEPTH_TEST, gl.SCISSOR_TEST].map(p => gl.isEnabled(p))]);
+                const bindings = () => {
+                    check(gl.getParameter(vaoBinding) === vao && gl.getParameter(gl.ARRAY_BUFFER_BINDING) === buffer &&
+                        gl.getVertexAttrib(1, gl.VERTEX_ATTRIB_ARRAY_ENABLED) &&
+                        gl.getVertexAttribOffset(2, gl.VERTEX_ATTRIB_ARRAY_POINTER) === 32 &&
+                        gl.getParameter(gl.CURRENT_PROGRAM) === reference, `${api}: program dan geometri dipulihkan`);
+                    check(gl.getParameter(gl.ACTIVE_TEXTURE) === gl.TEXTURE1 &&
+                        gl.getParameter(gl.TEXTURE_BINDING_2D) === sentinel, `${api}: unit aktif dipulihkan`);
+                    gl.activeTexture(gl.TEXTURE0);
+                    check(gl.getParameter(gl.TEXTURE_BINDING_2D) === local &&
+                        (!is2 || gl.getParameter(gl.SAMPLER_BINDING) === sampler), `${api}: binding unit nol dipulihkan`);
+                    gl.activeTexture(gl.TEXTURE1);
+                };
+                try {
+                    check(!pass.compositeCaptured(), `${api}: belum ada hasil`);
+                    let output;
+                    for (const [x, y, cw, ch, shift] of [[3, 4, 7, 5, 0], [2, 1, 7, 5, 18], [1, 2, 9, 3, 29]]) {
+                        // Pola asimetris dalam kedua sumbu; alpha sumber juga bervariasi.
+                        const scene = new Uint8Array(16 * 12 * 4);
+                        const cropped = new Uint8Array(cw * ch * 4);
+                        for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) {
+                            const rgba = [5 + 19*i + shift, 11 + 37*j, 2 + 11*i + 17*j, i*9 + j*13];
+                            cropped.set(rgba, 4*(j*cw + i));
+                            scene.set(rgba, 4*((y+j)*16 + x+i));
+                        }
+                        gl.activeTexture(gl.TEXTURE0);
+                        if (is2) gl.bindSampler(0, null);
+                        image(local, cw, ch, cropped);
+                        gl.disable(gl.SCISSOR_TEST);
+                        gl.disable(gl.DEPTH_TEST);
+                        gl.disable(gl.CULL_FACE);
+                        gl.enable(gl.BLEND);
+                        gl.colorMask(true, true, true, true);
+                        gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+                        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                        gl.viewport(0, 0, cw, ch);
+                        gl.uniform1f(uniform('uAspect'), cw/ch);
+                        gl.drawArrays(gl.TRIANGLES, 0, 6);
+                        const expected = read(0, 0, cw, ch);
+                        const opaque = cropped.map((v, i) => i % 4 === 3 ? 255 : v);
+                        equal([...expected], [...opaque], `${api}: orientasi GLSL asli`);
+
+                        gl.activeTexture(gl.TEXTURE1);
+                        image(src, 16, 12, scene);
+                        gl.bindTexture(gl.TEXTURE_2D, sentinel);
+                        if (is2) {
+                            gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_LINEAR);
+                            gl.bindSampler(0, sampler);
+                        }
+                        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+                        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, src, 0);
+                        if (is2) gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+                        gl.viewport(x, y, cw, ch);
+                        gl.scissor(x + 1, y + 1, cw - 2, ch - 2);
+                        gl.enable(gl.SCISSOR_TEST);
+                        gl.enable(gl.CULL_FACE);
+                        gl.cullFace(gl.FRONT_AND_BACK);
+                        gl.enable(gl.DEPTH_TEST);
+                        gl.disable(gl.BLEND);
+                        gl.blendFuncSeparate(gl.ZERO, gl.ONE, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                        const before = state();
+                        const result = pass.beginCapturedAlpha();
+                        check(result && (!output || output === result.texture), `${api}: capture dan reuse`);
+                        output = result.texture;
+                        equal([result.width, result.height], [cw, ch], `${api}: ukuran capture`);
+                        check(!pass.compositeCaptured() && !pass.beginCapturedAlpha(), `${api}: dilarang saat pass aktif`);
+                        bindings();
+                        check(gl.isEnabled(gl.CULL_FACE) && !gl.isEnabled(gl.DEPTH_TEST) && !gl.isEnabled(gl.BLEND),
+                            `${api}: state draw dipulihkan di dalam pass`);
+                        equal(factors(), [gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA],
+                            `${api}: faktor pass dipulihkan`);
+                        if (is2) check(gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) === fbo, `${api}: FBO baca tidak berubah`);
+                        check(pass.end(), `${api}: akhir pass`);
+                        equal(state(), before, `${api}: state pass dipulihkan`);
+                        check(gl.getParameter(gl.FRAMEBUFFER_BINDING) === (is2 ? null : fbo), `${api}: FBO gambar asal`);
+
+                        gl.bindFramebuffer(gl.FRAMEBUFFER, inspect);
+                        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, output, 0);
+                        equal([...read(0, 0, cw, ch)], [...expected.map((v, i) => i % 4 === 3 ? 0 : v)],
+                            `${api}: seluruh piksel capture cocok dengan GLSL asli, hanya alpha dimask`);
+                        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                        gl.disable(gl.SCISSOR_TEST);
+                        const beforeComposite = state();
+                        check(pass.compositeCaptured(), `${api}: komposit hasil`);
+                        equal([...read(x, y, cw, ch)], [...expected], `${api}: komposit hasil menulis alpha 255 pada viewport`);
+                        equal(state(), beforeComposite, `${api}: state komposit dipulihkan`);
+                        bindings();
+                        check(gl.getError() === gl.NO_ERROR, `${api}: galat WebGL`);
+                    }
+                } finally {
+                    pass.dispose();
+                    check(!pass.compositeCaptured() && !pass.beginCapturedAlpha(), `${api}: dispose`);
+                    [src, local, sentinel].forEach(t => gl.deleteTexture(t));
+                    [fbo, inspect].forEach(f => gl.deleteFramebuffer(f));
+                    if (is2) { gl.deleteSampler(sampler); gl.deleteVertexArray(vao); }
+                    else ext.deleteVertexArrayOES(vao);
+                    gl.deleteBuffer(buffer);
+                    gl.deleteProgram(reference);
+                }
+            }
+            compareComposite('webgl');
+            compareComposite('webgl2');
+            return 'Lulus: sprite, blend legacy, pass normal/alpha, serta komposit diferensial GLSL pada WebGL 1/2';
+        }''', original_composite())
         print(result)
     finally:
         browser.close()
