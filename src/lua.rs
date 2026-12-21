@@ -143,6 +143,8 @@ pub struct LuaSandbox {
     status: LuaStatus,
     /// Sleep deadline yang diatur oleh fungsi `Sleep` dari dalam skrip Lua.
     sleep_until: Rc<RefCell<Option<f64>>>,
+    /// Waktu frame Lua yang dibaca `Script.GetTime`.
+    frame_time: Rc<RefCell<f64>>,
     /// Callback host untuk event eksternal (OnProtonEvent, OnProtonResult, dll).
     host: Rc<RefCell<dyn LuaHost>>,
 }
@@ -286,6 +288,8 @@ impl LuaSandbox {
         let lua = Lua::new();
         let globals = lua.globals();
         let sleep_until = Rc::new(RefCell::new(None));
+        // Waktu frame Lua: diatur di update(), dibaca Script.GetTime.
+        let frame_time = Rc::new(RefCell::new(config.start_time_ms));
 
         // Inisialisasi tabel penyimpanan referensi Lua di state Lua.
         globals.set("__timer_callbacks", lua.create_table()?)?;
@@ -1203,13 +1207,10 @@ impl LuaSandbox {
                 Ok(true)
             })?,
         )?;
-        let host_s6 = Rc::clone(&host);
+        let time_ms = Rc::clone(&frame_time);
         script_table.set(
             "GetTime",
-            lua.create_function(move |_, ()| {
-                let h = host_s6.borrow();
-                Ok(h.now_ms())
-            })?,
+            lua.create_function(move |_, ()| Ok(*time_ms.borrow()))?,
         )?;
         // Script.Emit(event, ...) memanggil hook event dari dalam skrip.
         script_table.set(
@@ -1404,6 +1405,7 @@ impl LuaSandbox {
             component_count: 0,
             status: LuaStatus::Running,
             sleep_until,
+            frame_time,
             host,
         })
     }
@@ -1417,6 +1419,7 @@ impl LuaSandbox {
     /// Jalankan satu tik update (timer + komponen).
     pub fn update(&mut self, _dt_ms: f64) -> Result<LuaStatus, LuaError> {
         let now = self.host.borrow().now_ms();
+        *self.frame_time.borrow_mut() = now;
 
         // Cek sleep deadline: skrip selesai bila tenggat terlampaui.
         if let Some(deadline) = *self.sleep_until.borrow()
