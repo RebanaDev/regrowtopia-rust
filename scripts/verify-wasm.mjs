@@ -140,6 +140,8 @@ const expected = [
   "geom_offset_plus_20",
   "geom_classify_f32_exponent",
   "geom_shl_i64_wat",
+  "geom_classify_f64_exponent",
+  "geom_is_id_set_1986",
   "geom_lcg_rand_range",
   "geom_is_even",
   "geom_is_power_of_two_or_zero",

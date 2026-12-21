@@ -1335,32 +1335,227 @@ pub fn offset_plus_20(ptr: i32) -> i32 {
     ptr.wrapping_add(20)
 }
 
-/// WAT `780`: `(f(a) xor f(b)) xor 1`.
-#[must_use]
-pub fn xor_of_not(a: i32, b: i32, f: impl Fn(i32) -> i32) -> i32 {
-    (f(a) ^ f(b)) ^ 1
-}
-
-/// WAT `781`: padanan `780` untuk `f` kedua.
-#[must_use]
-pub fn xor_of_not_second(a: i32, b: i32, f: impl Fn(i32) -> i32) -> i32 {
-    (f(a) ^ f(b)) ^ 1
-}
-
-/// WAT `753`: gabungkan lima nilai ke satu `i32` lalu teruskan ke `pack`.
+/// WAT `2624`: klasifikasi eksponen `f64` dari pola bit mentah `i64`.
 ///
-/// `out = pack(a0, (a2 << 7) | a1 | (a3 << 16) | (a4 << 24))`.
+/// Ambil `exp = (bits >> 52) & 2047`.
+/// - `< 1023` → `0`
+/// - `> 1075` → `2`
+/// - selain itu: `n = 1 << (1075 - exp)`; bila `bits & (n - 1) != 0` → `0`,
+///   bila tidak → `2` jika `bits & n == 0`, `1` jika `bits & n != 0`.
 #[must_use]
-pub fn pack_five_args(
-    a0: i32,
-    a1: i32,
-    a2: i32,
-    a3: i32,
-    a4: i32,
-    pack: impl Fn(i32, i32) -> i32,
-) -> i32 {
-    let merged = (a2.wrapping_shl(7) | a1) | a3.wrapping_shl(16) | a4.wrapping_shl(24);
-    pack(a0, merged)
+pub fn classify_f64_exponent(bits: i64) -> i32 {
+    let exp = ((bits as u64 >> 52) & 2047) as u32;
+    if exp < 1023 {
+        return 0;
+    }
+    if exp > 1075 {
+        return 2;
+    }
+    let n = 1i64.wrapping_shl(1075 - exp);
+    if bits & n.wrapping_sub(1) != 0 {
+        return 0;
+    }
+    if bits & n == 0 { 2 } else { 1 }
+}
+
+/// WAT `1986`: himpunan ID `7676..=7682` (bitmask `0x55`) atau `9610`.
+#[must_use]
+pub fn is_id_set_1986(id: i32) -> bool {
+    let off = id.wrapping_sub(7676);
+    if (off as u32) <= 6 && (1u32 << off) & 85 != 0 {
+        return true;
+    }
+    id == 9610
+}
+
+/// WAT `478`, `649`, `1019`, `1727`, `1910`, `2810`, `3275`, `4543`, `6283`:
+/// fungsi kosong (tanpa hasil).
+pub fn noop() {}
+
+/// WAT `1463`: konstanta `i32::MAX`.
+#[must_use]
+pub fn constant_i32_max() -> i32 {
+    i32::MAX
+}
+
+/// WAT `3395`: konstanta `60469` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3395(_a: i32) -> i32 {
+    60469
+}
+
+/// WAT `3396`: konstanta `88579` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3396(_a: i32) -> i32 {
+    88579
+}
+
+/// WAT `3397`: konstanta `23394` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3397(_a: i32) -> i32 {
+    23394
+}
+
+/// WAT `3440`: konstanta `21621` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3440(_a: i32) -> i32 {
+    21621
+}
+
+/// WAT `3441`: konstanta `47897` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3441(_a: i32) -> i32 {
+    47897
+}
+
+/// WAT `3442`: konstanta `68994` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3442(_a: i32) -> i32 {
+    68994
+}
+
+/// WAT `3741`: konstanta `34611` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3741(_a: i32) -> i32 {
+    34611
+}
+
+/// WAT `3742`: konstanta `45304` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3742(_a: i32) -> i32 {
+    45304
+}
+
+/// WAT `3846`: konstanta `44493` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3846(_a: i32) -> i32 {
+    44493
+}
+
+/// WAT `3850`: konstanta `69158` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3850(_a: i32) -> i32 {
+    69158
+}
+
+/// WAT `3852`: konstanta `54693` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3852(_a: i32) -> i32 {
+    54693
+}
+
+/// WAT `3854`: konstanta `365572` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3854(_a: i32) -> i32 {
+    365572
+}
+
+/// WAT `3859`: konstanta `318272` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3859(_a: i32) -> i32 {
+    318272
+}
+
+/// WAT `3864`: konstanta `317472` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3864(_a: i32) -> i32 {
+    317472
+}
+
+/// WAT `3869`: konstanta `320636` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3869(_a: i32) -> i32 {
+    320636
+}
+
+/// WAT `3874`: konstanta `320312` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3874(_a: i32) -> i32 {
+    320312
+}
+
+/// WAT `3879`: konstanta `317920` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3879(_a: i32) -> i32 {
+    317920
+}
+
+/// WAT `3884`: konstanta `367140` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3884(_a: i32) -> i32 {
+    367140
+}
+
+/// WAT `3889`: konstanta `366660` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3889(_a: i32) -> i32 {
+    366660
+}
+
+/// WAT `3894`: konstanta `366320` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_3894(_a: i32) -> i32 {
+    366320
+}
+
+/// WAT `4318`: konstanta `325240` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_4318(_a: i32) -> i32 {
+    325240
+}
+
+/// WAT `4322`: konstanta `319172` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_4322(_a: i32) -> i32 {
+    319172
+}
+
+/// WAT `4326`: konstanta `329196` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_4326(_a: i32) -> i32 {
+    329196
+}
+
+/// WAT `4330`: konstanta `326232` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_4330(_a: i32) -> i32 {
+    326232
+}
+
+/// WAT `4334`: konstanta `325620` (argumen diabaikan).
+#[must_use]
+pub fn const_getter_4334(_a: i32) -> i32 {
+    325620
+}
+
+/// WAT `5627`: konstanta `450172` (tanpa argumen).
+#[must_use]
+pub fn const_getter_5627() -> i32 {
+    450172
+}
+
+/// WAT `5641`: konstanta `450200` (tanpa argumen).
+#[must_use]
+pub fn const_getter_5641() -> i32 {
+    450200
+}
+
+/// WAT `5653`: konstanta `603692` (tanpa argumen).
+#[must_use]
+pub fn const_getter_5653() -> i32 {
+    603692
+}
+
+/// WAT `5656`: konstanta `450296` (tanpa argumen).
+#[must_use]
+pub fn const_getter_5656() -> i32 {
+    450296
+}
+
+/// WAT `5658`: konstanta `70253` (tanpa argumen).
+#[must_use]
+pub fn const_getter_5658() -> i32 {
+    70253
 }
 
 /// WAT `2542`: geser kiri logis `i64` dengan perilaku WAT.
@@ -1404,42 +1599,6 @@ pub fn classify_f32_exponent(bits: i32) -> i32 {
         return 0;
     }
     if bits & n != 0 { 1 } else { 2 }
-}
-
-/// WAT `526`: `g(ptr, ptr, len(ptr))` — bentuk terikat dari `526`.
-#[must_use]
-pub fn call_with_self_len(
-    ptr: i32,
-    other: i32,
-    len: impl Fn(i32) -> i32,
-    g: impl Fn(i32, i32, i32) -> i32,
-) -> i32 {
-    g(ptr, other, len(other))
-}
-
-/// WAT `641`: `f(ptr) + 16`.
-#[must_use]
-pub fn plus_16_after(ptr: i32, f: impl Fn(i32) -> i32) -> i32 {
-    f(ptr).wrapping_add(16)
-}
-
-/// WAT `459`: `wrap_i64(h(a, b, 10, 2147483648))`.
-#[must_use]
-pub fn wrap_i64_of_h(a: i32, b: i32, h: impl Fn(i32, i32, i32, i64) -> i64) -> i32 {
-    h(a, b, 10, 2_147_483_648) as i32
-}
-
-/// WAT `483`: `sin(2π * (b %u a) / a)` lewat pemanggil `sin` yang diberikan.
-///
-/// Pembagian memakai `rem_u` dan `div` sebagai `i32` bertanda setelah konversi,
-/// lalu dikalikan `2π` dan diteruskan ke `sin` (WAT `1169`).
-#[must_use]
-pub fn sin_fraction_of_mod(a: i32, b: i32, sin: impl Fn(f64) -> f32) -> f32 {
-    use core::f64::consts::TAU;
-    let rem = (b as u32 % a as u32) as i32;
-    let ratio = f64::from(rem) / f64::from(a);
-    let angle = ratio * TAU;
-    sin(angle + angle)
 }
 
 /// WAT `393`: geser sudut (derajat, wrap 360) menuju `target` paling jauh
@@ -2436,6 +2595,42 @@ mod tests {
         for (bits, want) in cases {
             assert_eq!(classify_f32_exponent(bits), want, "2623({bits:#x})");
         }
+    }
+
+    #[test]
+    fn classify_f64_exponent_matches_wat_2624() {
+        use crate::geom::classify_f64_exponent;
+        // Acuan dari eksekusi WAT asli lewat harness.
+        let cases: [(i64, i32); 12] = [
+            (0x0000_0000_0000_0000, 0),
+            (0x3fe0_0000_0000_0000, 0),
+            (0x3ff0_0000_0000_0000, 1),
+            (0x3ff0_0000_0000_0001, 0),
+            (0x4000_0000_0000_0000, 2),
+            (0x432f_ffff_ffff_ffff, 0),
+            (0x4330_0000_0000_0000, 2),
+            (0x4330_0000_0000_0001, 1),
+            (0x7ff0_0000_0000_0000, 2),
+            (-0x3ff0_0000_0000_0000, 2),
+            (0x0000_0000_0000_0001, 0),
+            (i64::MAX, 2),
+        ];
+        for (bits, want) in cases {
+            assert_eq!(classify_f64_exponent(bits), want, "2624({bits:#x})");
+        }
+    }
+
+    #[test]
+    fn is_id_set_1986_matches_wat() {
+        use crate::geom::is_id_set_1986;
+        // Mask `0x55` pada offset `0..=6` → ID 7676, 7678, 7680, 7682; plus 9610.
+        for id in 7670..7690 {
+            let want = matches!(id, 7676 | 7678 | 7680 | 7682) || id == 9610;
+            assert_eq!(is_id_set_1986(id), want, "1986({id})");
+        }
+        assert!(is_id_set_1986(9610));
+        assert!(!is_id_set_1986(9611));
+        assert!(!is_id_set_1986(7677));
     }
 
     #[test]

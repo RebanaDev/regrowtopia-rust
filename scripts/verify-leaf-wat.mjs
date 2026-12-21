@@ -56,6 +56,23 @@ const vectors = {
       0x01000000, i32min, i32max, 0x3effffff, 0x3f000000,
     ]],
   },
+  2624: {
+    name: "geom_classify_f64_exponent",
+    args: [[
+      0n, 1n, -1n, 0x3fe0000000000000n, 0x3ff0000000000000n, 0x3ff0000000000001n,
+      0x4000000000000000n, 0x432fffffffffffffn, 0x4330000000000000n,
+      0x4330000000000001n, 0x7ff0000000000000n, -0x3ff0000000000000n,
+      0x0000000000000001n, 0x7fffffffffffffffn, -0x8000000000000000n,
+      0x40f0000000000000n, 0x40efffffffffffffn, 0x433fffffffffffffn,
+    ]],
+  },
+  1986: {
+    name: "geom_is_id_set_1986",
+    args: [[
+      7675, 7676, 7677, 7678, 7679, 7680, 7681, 7682, 7683, 9610, 9609, 9611,
+      0, -1, i32min, i32max,
+    ]],
+  },
 };
 const ids = Object.keys(vectors).map(Number);
 const refIds = [...ids, 2542];
@@ -102,4 +119,4 @@ for (const id of ids) {
     }
   }
 }
-console.log(`OK: ${cases} kasus daun identik dengan WAT (532/2356/3704/576/919/4066/4520/6246/6288/1146/4542/2302/3943/1472/1464/2334/2381/2962/4370/5649/6161/6142/6114/6327/6216/2623/2542).`);
+console.log(`OK: ${cases} kasus daun identik dengan WAT (532/2356/3704/576/919/4066/4520/6246/6288/1146/4542/2302/3943/1472/1464/2334/2381/2962/4370/5649/6161/6142/6114/6327/6216/2623/2624/1986/2542).`);
