@@ -6,10 +6,10 @@
 
 use crate::geom::{
     TILE_CATALOG_ENTRY_SIZE, TILE_RENDER_RECORD_SIZE, TileRenderCatalog, acosf, atan2f, cos_kernel,
-    move_towards, move_towards_angle, rect_expand, rect_from_xywh, rect_overlaps, rect_record_size,
-    rect_translate_scalars, signed_to_unit, sin_kernel, tile_render_position_from_record,
-    translate_rect_in_place, vec2_angle_degrees, vec2_distance, vec2_length,
-    vec2_normalize_in_place,
+    lerp_random, move_towards, move_towards_angle, rect_expand, rect_from_xywh, rect_overlaps,
+    rect_record_size, rect_translate_scalars, signed_to_unit, sin_kernel,
+    tile_render_position_from_record, translate_rect_in_place, vec2_angle_degrees, vec2_distance,
+    vec2_length, vec2_normalize_in_place,
 };
 use crate::mat4::{self, Mat4};
 use crate::uno::{COLORS, Card, Kind, Phase, Player, Uno};
@@ -55,6 +55,24 @@ pub extern "C" fn geom_move_towards(current: f32, target: f32, max_delta: f32) -
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_move_towards_angle(current: f32, target: f32, max_delta: f32) -> f32 {
     move_towards_angle(current, target, max_delta)
+}
+
+/// WAT 362: satu langkah LCG + interpolasi `a + (b - a) * r`.
+///
+/// `state_ptr` menunjuk `i64` 8 byte di memori linear yang dibaca lalu ditulis
+/// ulang dengan state baru; mengikuti pola WAT asli (state di alamat tetap).
+///
+/// # Safety
+/// `state_ptr` harus menunjuk 8 byte yang valid dan terinisialisasi di memori
+/// linear pemanggil.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn geom_lerp_random(a: f32, b: f32, state_ptr: *mut i64) -> f32 {
+    // SAFETY: Pemanggil menjamin `state_ptr` valid 8 byte; alamat boleh tidak
+    // sejajar dan tidak boleh diakses bersamaan dari thread lain.
+    let state = unsafe { state_ptr.read_unaligned() };
+    let (value, next) = lerp_random(a, b, state);
+    unsafe { state_ptr.write_unaligned(next) };
+    value
 }
 
 #[unsafe(no_mangle)]

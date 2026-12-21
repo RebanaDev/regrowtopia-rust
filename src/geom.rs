@@ -872,6 +872,21 @@ pub fn move_towards(current: f32, target: f32, max_delta: f32) -> f32 {
     }
 }
 
+/// WAT `362`: satu langkah LCG dan interpolasi `a + (b - a) * r`.
+///
+/// `state` adalah state 64-bit pemanggil; hasilnya `(nilai, state_baru)`.
+/// Urutan operasi mengikuti WAT: `state * 6364136223846793005 + 1` (wrapping),
+/// `(state >> 33) as u32` di-wrap ke `i32` lalu ke `f32`, dikali `2⁻³¹`.
+#[must_use]
+pub fn lerp_random(a: f32, b: f32, state: i64) -> (f32, i64) {
+    let next = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1);
+    let bits = ((next as u64) >> 33) as u32;
+    let r = (bits as i32) as f32 * f32::from_bits(0x3000_0000);
+    (a + (b - a) * r, next)
+}
+
 /// WAT `393`: geser sudut (derajat, wrap 360) menuju `target` paling jauh
 /// `max_delta`, memilih arah putar terpendek.
 ///
@@ -1373,6 +1388,41 @@ mod tests {
                 expected.to_bits(),
                 "move_towards({current}, {target}, {max_delta})"
             );
+        }
+    }
+
+    #[test]
+    fn lerp_random_matches_wat() {
+        // Referensi bit f32 dari harness wasm2wat+node pada badan WAT 362.
+        let mut state: i64 = 0;
+        let expected: [u32; 8] = [
+            0,
+            1_051_763_688,
+            1_061_204_365,
+            1_061_926_390,
+            1_061_618_481,
+            1_044_496_748,
+            1_040_446_839,
+            1_058_704_255,
+        ];
+        for want in expected {
+            let (got, next) = lerp_random(0.0, 1.0, state);
+            assert_eq!(got.to_bits(), want, "seed 0 bit {want}");
+            state = next;
+        }
+        // Seed 12345 pada rentang [-10, 10].
+        let mut state: i64 = 12_345;
+        let expected: [u32; 5] = [
+            3_239_441_964,
+            1_043_458_368,
+            3_239_407_573,
+            3_232_538_916,
+            1_082_944_032,
+        ];
+        for want in expected {
+            let (got, next) = lerp_random(-10.0, 10.0, state);
+            assert_eq!(got.to_bits(), want, "seed 12345 bit {want}");
+            state = next;
         }
     }
 

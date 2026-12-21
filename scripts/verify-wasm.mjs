@@ -103,6 +103,7 @@ const expected = [
   "geom_vec2_angle_degrees",
   "geom_move_towards",
   "geom_move_towards_angle",
+  "geom_lerp_random",
   "geom_rect_overlaps",
   "geom_rect_translate",
   "geom_rect_translate_scalars",
@@ -846,6 +847,21 @@ assert.equal(wasmExports.geom_move_towards_angle(200, 0, 30), 230);
 assert.equal(wasmExports.geom_move_towards_angle(300, 10, 10), 310);
 assert.equal(wasmExports.geom_move_towards_angle(10, 300, 10), 0);
 assert.equal(wasmExports.geom_move_towards_angle(359, 1, 5), 4);
+
+// WAT 362: LCG state di memori linear; cocokkan deret referensi harness.
+{
+  const statePtr = 0x1000;
+  const view = new DataView(wasmExports.memory.buffer);
+  view.setBigInt64(statePtr, 0n, true);
+  const want = [0, 0.345000505, 0.75270921, 0.795745254, 0.777392447];
+  for (const expected of want) {
+    const got = wasmExports.geom_lerp_random(0, 1, statePtr);
+    assert.ok(
+      Math.abs(got - expected) < 1e-7,
+      `lerp_random seed 0: ${got} != ${expected}`,
+    );
+  }
+}
 
 const colorBase = wasmExports.color_hsv_buffer();
 const colorBytes = new Uint8Array(wasmExports.memory.buffer, colorBase, 16);
