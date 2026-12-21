@@ -9,22 +9,143 @@ function legacyBlend(gl, src, dst, state) {
     }
 }
 
+// WAT 1704 menautkan GLSL efek dunia, bukan menjalankan pipeline fixed-function.
+// Spesialisasi material 11 untuk WAT 5937/5932: layar berawal di kiri atas,
+// tetapi sampler framebuffer berawal di kiri bawah. Alpha sumber diabaikan.
+function createCaptureComposite(gl) {
+    const webgl2 = typeof gl.createVertexArray === "function";
+    const ext = webgl2 ? null : gl.getExtension("OES_vertex_array_object");
+    if (!webgl2 && !ext) throw new Error("Komposit capture memerlukan VAO WebGL");
+    const vaoBinding = webgl2 ? gl.VERTEX_ARRAY_BINDING : ext.VERTEX_ARRAY_BINDING_OES;
+    const bindVao = vao => webgl2 ? gl.bindVertexArray(vao) : ext.bindVertexArrayOES(vao);
+    const program = gl.createProgram();
+    if (!program) throw new Error("Alokasi program komposit gagal");
+    let buffer, vao;
+    function dispose() {
+        if (vao) {
+            if (webgl2) gl.deleteVertexArray(vao);
+            else ext.deleteVertexArrayOES(vao);
+        }
+        if (buffer) gl.deleteBuffer(buffer);
+        gl.deleteProgram(program);
+    }
+    function attach(type, source) {
+        const shader = gl.createShader(type);
+        if (!shader) throw new Error("Alokasi shader komposit gagal");
+        try {
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+            gl.attachShader(program, shader);
+        } finally {
+            gl.deleteShader(shader);
+        }
+    }
+    let sampler;
+    try {
+        const version = webgl2 ? "#version 300 es\n" : "";
+        const vertexOut = webgl2 ? "out" : "varying";
+        const fragmentIn = webgl2 ? "in" : "varying";
+        const fragmentOut = webgl2 ? "fragColor" : "gl_FragColor";
+        const sample = webgl2 ? "texture" : "texture2D";
+        const precision = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+`;
+        attach(gl.VERTEX_SHADER, `${version}${precision}
+            ${webgl2 ? "in" : "attribute"} vec2 screen;
+            ${vertexOut} vec2 uv;
+            void main() {
+                gl_Position = vec4(2.0 * screen.x - 1.0, 1.0 - 2.0 * screen.y, 0.0, 1.0);
+                uv = vec2(screen.x, 1.0 - screen.y);
+            }`);
+        attach(gl.FRAGMENT_SHADER, `${version}${precision}
+            uniform sampler2D scene;
+            ${fragmentIn} vec2 uv;
+            ${webgl2 ? "out vec4 fragColor;" : ""}
+            void main() { ${fragmentOut} = vec4(${sample}(scene, uv).rgb, 1.0); }`);
+        gl.bindAttribLocation(program, 0, "screen");
+        gl.linkProgram(program);
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+        sampler = gl.getUniformLocation(program, "scene");
+        buffer = gl.createBuffer();
+        vao = webgl2 ? gl.createVertexArray() : ext.createVertexArrayOES();
+        if (!buffer || !vao) throw new Error("Alokasi geometri komposit gagal");
+        const oldVao = gl.getParameter(vaoBinding);
+        const oldBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+        try {
+            bindVao(vao);
+            gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+            // XY dari enam vertex di 324480; material dan UV lokal tidak dipakai.
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0]), gl.STATIC_DRAW);
+            gl.enableVertexAttribArray(0);
+            gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        } finally {
+            bindVao(oldVao);
+            gl.bindBuffer(gl.ARRAY_BUFFER, oldBuffer);
+        }
+    } catch (error) {
+        dispose();
+        throw error;
+    }
+    function draw(texture) {
+        const previous = gl.getParameter(gl.CURRENT_PROGRAM);
+        const previousVao = gl.getParameter(vaoBinding);
+        const active = gl.getParameter(gl.ACTIVE_TEXTURE);
+        const caps = [gl.BLEND, gl.DEPTH_TEST, gl.CULL_FACE];
+        const enabled = caps.map(cap => gl.isEnabled(cap));
+        const factors = [gl.BLEND_SRC_RGB, gl.BLEND_DST_RGB, gl.BLEND_SRC_ALPHA, gl.BLEND_DST_ALPHA]
+            .map(pname => gl.getParameter(pname));
+        gl.activeTexture(gl.TEXTURE0);
+        const binding = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        const oldSampler = webgl2 ? gl.getParameter(gl.SAMPLER_BINDING) : null;
+        try {
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            if (oldSampler) gl.bindSampler(0, null);
+            gl.enable(gl.BLEND);
+            gl.disable(gl.DEPTH_TEST);
+            gl.disable(gl.CULL_FACE);
+            // WAT 1416 mengubah faktor, bukan persamaan blend atau color mask.
+            gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            gl.useProgram(program);
+            gl.uniform1i(sampler, 0);
+            bindVao(vao);
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+        } finally {
+            bindVao(previousVao);
+            gl.useProgram(previous);
+            gl.bindTexture(gl.TEXTURE_2D, binding);
+            if (oldSampler) gl.bindSampler(0, oldSampler);
+            gl.activeTexture(active);
+            gl.blendFuncSeparate(...factors);
+            caps.forEach((cap, i) => enabled[i] ? gl.enable(cap) : gl.disable(cap));
+        }
+    }
+    return { draw, dispose };
+}
+
 /**
  * Kendali pass opt-in per konteks; teruskan sebagai `pass` ke kait material.
  * `begin` dan `beginAlpha` menerima target milik pemanggil. Jangan ubah attachment
  * selama pass; `reuseAttachment` hanya untuk attachment lengkap dengan ukuran sama.
  * `begin` tidak membersihkan target. Siapkan capture sendiri untuk `beginAlpha`.
- * `beginCapturedAlpha(drawCapture)` menyalin viewport dari framebuffer baca yang
- * sedang terikat, lalu membuka pass dengan target internal. Hasilnya {texture,
- * width, height} atau false; tekstur tujuan hanya boleh disampel setelah `end()`
- * dan isinya dapat berubah pada pass berikutnya. Jangan ubah/hapus tekstur internal.
+ * `beginCapturedAlpha()` menyalin viewport dari framebuffer baca yang terikat,
+ * membuka target internal dan mengisi RGB dengan komposit material 11. Hasilnya
+ * {texture, width, height} atau false. Setelah `end()`, `compositeCaptured()`
+ * menggambar hasil terakhir ke viewport aktif dengan alpha fragmen 1 (WAT 5932).
+ * Jangan gunakan tekstur internal sebagai attachment tujuan komposit, mengubah,
+ * atau menghapusnya; isi dapat berubah pada capture berikutnya. Draw bawaan
+ * memerlukan VAO (WebGL 2 atau OES_vertex_array_object) dan mengikuti persamaan
+ * blend serta state raster lain yang tidak diubah WAT 1416.
  * Seperti WAT, alokasi/copy memanggil getError; masuk dengan antrean galat GL kosong.
- * Callback sinkron menerima (teksturCapture, lebar, tinggi) pada jalur terkelola.
- * Pemanggil menyiapkan program dan draw; callback tidak boleh mengubah binding
- * framebuffer, color mask, scissor, atau siklus pass. Tutup pass yang berhasil
- * dengan `end()` (misalnya di `finally`), lalu panggil `dispose()` saat selesai.
- * `compatMode` membaca mode hidup dan tidak boleh melempar. Shader 1416/1704,
- * matriks fixed-function, dan cache/platform tetap di luar adapter.
+ * Callback opsional `beginCapturedAlpha(drawCapture)` mengganti draw bawaan dan
+ * menerima (teksturCapture, lebar, tinggi) secara sinkron. Callback tidak boleh
+ * mengubah binding framebuffer, color mask, scissor, atau siklus pass.
+ * Tutup pass yang berhasil dengan `end()` dan panggil `dispose()` saat selesai.
+ * `compatMode` membaca mode hidup dan tidak boleh melempar. Efek dunia selain
+ * material 11, matriks kompatibilitas, dan cache/platform tidak dipindahkan.
  */
 export function createLegacySpritePass(gl, { compatMode = () => 0 } = {}) {
     // WebGL 2: jangan ikut mengubah binding framebuffer baca.
@@ -34,6 +155,8 @@ export function createLegacySpritePass(gl, { compatMode = () => 0 } = {}) {
     let disposed = false;
     let framebuffer;
     let reuseAttachment = false;
+    let composite;
+    let capturedOutput = false;
     const capture = { width: 0, height: 0 };
     const output = { width: 0, height: 0 };
     const renderState = () => ({ passActive: saved ? 1 : 0, passFlags, compatMode: compatMode() });
@@ -140,9 +263,10 @@ export function createLegacySpritePass(gl, { compatMode = () => 0 } = {}) {
         return gl.getError() === gl.NO_ERROR;
     }
     function beginCapturedAlpha(drawCapture) {
-        if (disposed || saved || typeof drawCapture !== "function") return false;
+        if (disposed || saved || (drawCapture !== undefined && typeof drawCapture !== "function")) return false;
         const [x, y, width, height] = gl.getParameter(gl.VIEWPORT);
         if (x < 0 || y < 0 || width <= 0 || height <= 0 || width * height > 8_388_608) return false;
+        if (!drawCapture) composite ??= createCaptureComposite(gl);
         if (!copyCapture(x, y, width, height)) return false;
 
         // WAT 5937: target RGBA/NEAREST terpisah; resize membatalkan reuse FBO.
@@ -151,7 +275,10 @@ export function createLegacySpritePass(gl, { compatMode = () => 0 } = {}) {
         const previous = gl.getParameter(gl.TEXTURE_BINDING_2D);
         gl.bindTexture(gl.TEXTURE_2D, output.texture);
         try {
-            if (output.width !== width || output.height !== height) reuseAttachment = false;
+            if (output.width !== width || output.height !== height) {
+                reuseAttachment = false;
+                capturedOutput = false;
+            }
             if (!resize(output, width, height, gl.RGBA, gl.NEAREST)) return false;
         } finally {
             gl.bindTexture(gl.TEXTURE_2D, previous);
@@ -162,9 +289,20 @@ export function createLegacySpritePass(gl, { compatMode = () => 0 } = {}) {
         const texture = output.texture;
         if (!beginAlpha({ framebuffer, texture, width, height, reuseAttachment }, () => {
             reuseAttachment = true;
-            drawCapture(capture.texture, width, height);
+            capturedOutput = false;
+            if (drawCapture) drawCapture(capture.texture, width, height);
+            else composite.draw(capture.texture);
         })) return false;
+        capturedOutput = true;
         return { texture, width, height };
+    }
+    function compositeCaptured() {
+        if (disposed || saved || !capturedOutput) return false;
+        const [, , width, height] = gl.getParameter(gl.VIEWPORT);
+        if (width <= 0 || height <= 0) return false;
+        composite ??= createCaptureComposite(gl);
+        composite.draw(output.texture);
+        return true;
     }
     function dispose() {
         if (disposed) return;
@@ -173,8 +311,9 @@ export function createLegacySpritePass(gl, { compatMode = () => 0 } = {}) {
         if (framebuffer) gl.deleteFramebuffer(framebuffer);
         if (capture.texture) gl.deleteTexture(capture.texture);
         if (output.texture) gl.deleteTexture(output.texture);
+        composite?.dispose();
     }
-    return { begin, beginAlpha, beginCapturedAlpha, end, renderState, dispose };
+    return { begin, beginAlpha, beginCapturedAlpha, compositeCaptured, end, renderState, dispose };
 }
 
 /**
