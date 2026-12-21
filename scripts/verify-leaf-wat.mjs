@@ -1,0 +1,105 @@
+// Bandingkan fungsi daun Rust dengan badan WAT asli.
+// node scripts/verify-leaf-wat.mjs <WAT>
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const wasm = await WebAssembly.instantiate(
+  readFileSync("target/wasm32-unknown-unknown/release/regrowtopia_rust.wasm"),
+);
+const rust = wasm.instance.exports;
+const wat = readFileSync(process.argv[2], "utf8");
+const body = (id) => {
+  const match = new RegExp(
+    `^  \\(func \\(;${id};\\) \\(type \\d+\\)([\\s\\S]*?)(?=^  \\S)`,
+    "m",
+  ).exec(wat);
+  assert.ok(match, `fungsi WAT ${id} tidak ditemukan`);
+  return match[1].replace(/\s+$/, "").replace(/\)$/, "");
+};
+const i32min = -2147483648;
+const i32max = 2147483647;
+
+// Setiap entri: id WAT, nama ekspor Rust, daftar argumen.
+const vectors = {
+  532: { name: "geom_identity_i32", args: [[0, 1, -1, i32min, i32max]] },
+  2356: { name: "geom_second_i32", args: [[0, 1, -1, i32min, i32max]] },
+  3704: { name: "geom_first_i32", args: [[0, 1, -1, i32min, i32max]] },
+  576: { name: "geom_constant_zero_i32", args: [[]] },
+  919: { name: "geom_constant_zero_i32", args: [[]] },
+  4066: { name: "geom_constant_zero_i32", args: [[]] },
+  4520: { name: "geom_constant_zero_i32", args: [[]] },
+  6246: { name: "geom_constant_zero_i32", args: [[]] },
+  6288: { name: "geom_constant_zero_i32", args: [[]] },
+  1146: { name: "geom_constant_one_i32", args: [[]] },
+  4542: { name: "geom_constant_one_i32", args: [[]] },
+  2302: { name: "geom_constant_two_i32", args: [[]] },
+  3943: { name: "geom_constant_three_i32", args: [[]] },
+  1472: { name: "geom_constant_four_i32", args: [[]] },
+  1464: { name: "geom_constant_127_i32", args: [[]] },
+  2334: { name: "geom_constant_minus_one_i32", args: [[]] },
+  2381: { name: "geom_constant_minus_one_i32", args: [[]] },
+  2962: { name: "geom_constant_minus_one_i32", args: [[]] },
+  4370: { name: "geom_constant_zero_i64", args: [[0, 0n, 0], [1, 5n, -1]] },
+  5649: { name: "geom_constant_zero_f32", args: [[]] },
+  6161: { name: "geom_constant_zero_f32", args: [[]] },
+  6142: { name: "geom_constant_one_f32", args: [[]] },
+  6114: { name: "geom_constant_0_45_f32", args: [[]] },
+  6327: { name: "geom_constant_minus_4_46_f32", args: [[]] },
+  6216: { name: "geom_offset_plus_20", args: [[0, 1, -1, i32min, i32max]] },
+  2623: {
+    name: "geom_classify_f32_exponent",
+    args: [[
+      0, 1, -1, 0x3f800000, 0x3f7fffff, 0x3f800001, 0x40000000, 0x4b000000,
+      0x4b7fffff, 0x4b800000, 0x00000000, 0x7f800000, 0x7fc00000, 0x00800000,
+      0x01000000, i32min, i32max, 0x3effffff, 0x3f000000,
+    ]],
+  },
+};
+const ids = Object.keys(vectors).map(Number);
+const refIds = [...ids, 2542];
+const reference = `(module
+  ${refIds.map((id) => `(func $f${id} (export "f${id}")${body(id).replace(/\s+$/, "")})`).join("\n")}
+)`;
+const temp = mkdtempSync(join(tmpdir(), "regrowtopia-leaf-"));
+let original;
+try {
+  const path = join(temp, "leaf.wasm");
+  execFileSync("wat2wasm", ["-", "-o", path], { input: reference });
+  ({ instance: { exports: original } } = await WebAssembly.instantiate(readFileSync(path)));
+} finally {
+  rmSync(temp, { recursive: true });
+}
+let cases = 0;
+for (const id of ids) {
+  const { name, args } = vectors[id];
+  const fn = rust[name];
+  assert.equal(typeof fn, "function", `ekspor ${name} tidak ditemukan`);
+  for (const call of args) {
+    const ref = original[`f${id}`];
+    assert.equal(typeof ref, "function", `ekspor rujukan f${id} tidak ditemukan`);
+    const want = ref(...call);
+    const got = fn(...call);
+    if (typeof want === "bigint") {
+      assert.equal(BigInt(got), want, `${id}(${call})`);
+    } else if (Number.isInteger(want)) {
+      assert.equal(got | 0, want | 0, `${id}(${call})`);
+    } else {
+      assert.equal(Object.is(got, want), true, `${id}(${call})`);
+    }
+    cases++;
+  }
+}
+// 2542: geser kiri i64 dengan perilaku WAT.
+{
+  const shift = rust.geom_shl_i64_wat;
+  for (const value of [0n, 1n, -1n, 0x7fffffffffffffffn, -0x8000000000000000n]) {
+    for (const amount of [0n, 1n, 62n, 63n, 64n, 65n, -1n, -63n, -62n, -64n, -65n]) {
+      const want = BigInt(original.f2542(value, amount));
+      assert.equal(shift(value, amount), want, `2542(${value},${amount})`);
+      cases++;
+    }
+  }
+}
+console.log(`OK: ${cases} kasus daun identik dengan WAT (532/2356/3704/576/919/4066/4520/6246/6288/1146/4542/2302/3943/1472/1464/2334/2381/2962/4370/5649/6161/6142/6114/6327/6216/2623/2542).`);

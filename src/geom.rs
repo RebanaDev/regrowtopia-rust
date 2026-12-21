@@ -1239,6 +1239,209 @@ pub fn canonical_item_id_3059(id: i32) -> i32 {
     }
 }
 
+/// WAT `532`: fungsi identitas untuk satu `i32`.
+#[must_use]
+pub fn identity_i32(value: i32) -> i32 {
+    value
+}
+
+/// WAT `2356`: kembalikan argumen kedua.
+#[must_use]
+pub fn second_i32(_first: i32, second: i32) -> i32 {
+    second
+}
+
+/// WAT `3704`: kembalikan argumen pertama dari tiga `i32`.
+#[must_use]
+pub fn first_i32(_first: i32, _second: i32, _third: i32) -> i32 {
+    _first
+}
+
+/// WAT `576`, `919`, `4066`, `4520`, `6246`, `6288`: konstanta nol `i32`.
+#[must_use]
+pub fn constant_zero_i32() -> i32 {
+    0
+}
+
+/// WAT `1146`, `4542`: konstanta satu `i32`.
+#[must_use]
+pub fn constant_one_i32() -> i32 {
+    1
+}
+
+/// WAT `2302`: konstanta dua `i32`.
+#[must_use]
+pub fn constant_two_i32() -> i32 {
+    2
+}
+
+/// WAT `3943`: konstanta tiga `i32`.
+#[must_use]
+pub fn constant_three_i32() -> i32 {
+    3
+}
+
+/// WAT `1472`: konstanta empat `i32`.
+#[must_use]
+pub fn constant_four_i32() -> i32 {
+    4
+}
+
+/// WAT `1464`: konstanta 127 `i32`.
+#[must_use]
+pub fn constant_127_i32() -> i32 {
+    127
+}
+
+/// WAT `2334`, `2381`, `2962`: konstanta minus satu `i32`.
+#[must_use]
+pub fn constant_minus_one_i32() -> i32 {
+    -1
+}
+
+/// WAT `4370`: konstanta nol `i64`.
+#[must_use]
+pub fn constant_zero_i64() -> i64 {
+    0
+}
+
+/// WAT `5649`, `6161`: konstanta nol `f32`.
+#[must_use]
+pub fn constant_zero_f32() -> f32 {
+    0.0
+}
+
+/// WAT `6142`: konstanta satu `f32`.
+#[must_use]
+pub fn constant_one_f32() -> f32 {
+    1.0
+}
+
+/// WAT `6114`: konstanta `0.45` `f32` (`0x1.ccccccp-2`).
+#[must_use]
+pub fn constant_0_45_f32() -> f32 {
+    f32::from_bits(0x3ee6_6666)
+}
+
+/// WAT `6327`: konstanta `-4.46` `f32` (`-0x1.1d70a4p+2`).
+#[must_use]
+pub fn constant_minus_4_46_f32() -> f32 {
+    f32::from_bits(0xc08e_b852)
+}
+
+/// WAT `6216`: `ptr + 20`.
+#[must_use]
+pub fn offset_plus_20(ptr: i32) -> i32 {
+    ptr.wrapping_add(20)
+}
+
+/// WAT `780`: `(f(a) xor f(b)) xor 1`.
+#[must_use]
+pub fn xor_of_not(a: i32, b: i32, f: impl Fn(i32) -> i32) -> i32 {
+    (f(a) ^ f(b)) ^ 1
+}
+
+/// WAT `781`: padanan `780` untuk `f` kedua.
+#[must_use]
+pub fn xor_of_not_second(a: i32, b: i32, f: impl Fn(i32) -> i32) -> i32 {
+    (f(a) ^ f(b)) ^ 1
+}
+
+/// WAT `753`: gabungkan lima nilai ke satu `i32` lalu teruskan ke `pack`.
+///
+/// `out = pack(a0, (a2 << 7) | a1 | (a3 << 16) | (a4 << 24))`.
+#[must_use]
+pub fn pack_five_args(
+    a0: i32,
+    a1: i32,
+    a2: i32,
+    a3: i32,
+    a4: i32,
+    pack: impl Fn(i32, i32) -> i32,
+) -> i32 {
+    let merged = (a2.wrapping_shl(7) | a1) | a3.wrapping_shl(16) | a4.wrapping_shl(24);
+    pack(a0, merged)
+}
+
+/// WAT `2542`: geser kiri logis `i64` dengan perilaku WAT.
+///
+/// Bila `shift < 0` dan `<u -63` (yaitu bukan negasi kecil), hasil `0`.
+/// Bila `shift < 0` tetapi `>=u -63`, hasil `value >>u -shift`.
+/// Bila `shift >= 0`, hasil `value << shift` hanya bila `shift <=u 63`, selain itu `0`.
+#[must_use]
+pub fn shl_i64_wat(value: i64, shift: i64) -> i64 {
+    if shift < 0 {
+        if (shift as u64) < (-63i64 as u64) {
+            return 0;
+        }
+        return ((value as u64) >> ((-shift) as u32 & 63)) as i64;
+    }
+    if (shift as u64) <= 63 {
+        value.wrapping_shl(shift as u32)
+    } else {
+        0
+    }
+}
+
+/// WAT `2623`: klasifikasi eksponen `f32` dari pola bit mentah `i32`.
+///
+/// Ambil byte eksponen `(bits >> 23) & 255`.
+/// - `< 127` → `0`
+/// - `> 150` → `2`
+/// - selain itu: bit `n = 1 << (150 - exp)`; bila `bits & (n - 1) != 0` → `0`,
+///   bila tidak → `1` jika `bits & n != 0`, `2` jika `bits & n == 0`.
+#[must_use]
+pub fn classify_f32_exponent(bits: i32) -> i32 {
+    let exp = (bits as u32 >> 23) & 255;
+    if exp < 127 {
+        return 0;
+    }
+    if exp > 150 {
+        return 2;
+    }
+    let n = 1i32.wrapping_shl(150 - exp);
+    if bits & n.wrapping_sub(1) != 0 {
+        return 0;
+    }
+    if bits & n != 0 { 1 } else { 2 }
+}
+
+/// WAT `526`: `g(ptr, ptr, len(ptr))` — bentuk terikat dari `526`.
+#[must_use]
+pub fn call_with_self_len(
+    ptr: i32,
+    other: i32,
+    len: impl Fn(i32) -> i32,
+    g: impl Fn(i32, i32, i32) -> i32,
+) -> i32 {
+    g(ptr, other, len(other))
+}
+
+/// WAT `641`: `f(ptr) + 16`.
+#[must_use]
+pub fn plus_16_after(ptr: i32, f: impl Fn(i32) -> i32) -> i32 {
+    f(ptr).wrapping_add(16)
+}
+
+/// WAT `459`: `wrap_i64(h(a, b, 10, 2147483648))`.
+#[must_use]
+pub fn wrap_i64_of_h(a: i32, b: i32, h: impl Fn(i32, i32, i32, i64) -> i64) -> i32 {
+    h(a, b, 10, 2_147_483_648) as i32
+}
+
+/// WAT `483`: `sin(2π * (b %u a) / a)` lewat pemanggil `sin` yang diberikan.
+///
+/// Pembagian memakai `rem_u` dan `div` sebagai `i32` bertanda setelah konversi,
+/// lalu dikalikan `2π` dan diteruskan ke `sin` (WAT `1169`).
+#[must_use]
+pub fn sin_fraction_of_mod(a: i32, b: i32, sin: impl Fn(f64) -> f32) -> f32 {
+    use core::f64::consts::TAU;
+    let rem = (b as u32 % a as u32) as i32;
+    let ratio = f64::from(rem) / f64::from(a);
+    let angle = ratio * TAU;
+    sin(angle + angle)
+}
+
 /// WAT `393`: geser sudut (derajat, wrap 360) menuju `target` paling jauh
 /// `max_delta`, memilih arah putar terpendek.
 ///
@@ -2205,6 +2408,56 @@ mod tests {
             0, 40, 49, 62, 63, 94, 128, 135, 136, 272, 282, 500001, 500014, 500034, -1,
         ] {
             assert_eq!(canonical_item_id_3059(id), id, "3059({id})");
+        }
+    }
+
+    #[test]
+    fn classify_f32_exponent_matches_wat_2623() {
+        use crate::geom::classify_f32_exponent;
+        // Acuan dari eksekusi WAT asli lewat harness.
+        let cases: [(i32, i32); 16] = [
+            (0x0000_0000, 0),
+            (0x0080_0000, 0),
+            (0x00ff_ffff, 0),
+            (0x3e80_0000, 0),
+            (0x3f00_0000, 0),
+            (0x3eff_ffff, 0),
+            (0x3f00_0001, 0),
+            (0x3f7f_ffff, 0),
+            (0x3f80_0000, 1),
+            (0x3f80_0001, 0),
+            (0x4000_0000, 2),
+            (0x4aff_ffff, 0),
+            (0x4b00_0000, 2),
+            (0x4b00_0001, 1),
+            (0x4c00_0000, 2),
+            (0x7f80_0000, 2),
+        ];
+        for (bits, want) in cases {
+            assert_eq!(classify_f32_exponent(bits), want, "2623({bits:#x})");
+        }
+    }
+
+    #[test]
+    fn shl_i64_wat_matches_wat_2542() {
+        use crate::geom::shl_i64_wat;
+        // Acuan dari eksekusi WAT asli lewat harness.
+        let cases: [(i64, i64, i64); 12] = [
+            (1, 0, 1),
+            (1, 1, 2),
+            (1, 62, 4_611_686_018_427_387_904),
+            (1, 63, i64::MIN),
+            (1, 64, 0),
+            (1, 65, 0),
+            (-1, 3, -8),
+            (1, -1, 0),
+            (2, -63, 0),
+            (i64::MIN, -1, 4_611_686_018_427_387_904),
+            (1, -64, 0),
+            (0, -63, 0),
+        ];
+        for (value, shift, want) in cases {
+            assert_eq!(shl_i64_wat(value, shift), want, "2542({value},{shift})");
         }
     }
 
