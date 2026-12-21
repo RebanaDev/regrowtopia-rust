@@ -107,6 +107,7 @@ const expected = [
   "geom_item_scale",
   "geom_scale_high_res",
   "geom_flag_to_scale",
+  "geom_rect_corner_delta",
   "geom_rect_overlaps",
   "geom_rect_translate",
   "geom_rect_translate_scalars",
@@ -872,6 +873,28 @@ assert.equal(wasmExports.geom_scale_high_res(1, 480, 481), 2.028125047683716);
 assert.equal(wasmExports.geom_flag_to_scale(8), 0);
 assert.equal(wasmExports.geom_flag_to_scale(7), 1);
 assert.equal(wasmExports.geom_flag_to_scale(0), 1);
+
+// WAT 6162: selisih field record 24 byte ditulis ke area kerja.
+{
+  const base = wasmExports.geom_rect_translate_buffer();
+  const view = new DataView(wasmExports.memory.buffer, base, 32);
+  const out = 4;
+  const rec = 8;
+  // rec[2..5] = [rec12, rec16, rec20, rec24] menurut WAT; rec[0..1] tak dipakai.
+  for (const [fields, want] of [
+    [[10, 20, 1, 2], [-18, -9]],
+    [[0, 0, 0, 0], [0, 0]],
+    [[300, 400, 100, 200], [-200, -200]],
+  ]) {
+    fields.forEach((v, i) => view.setFloat32(rec + 8 + i * 4, v, true));
+    wasmExports.geom_rect_corner_delta(base + out, base + rec);
+    assert.deepEqual(
+      [view.getFloat32(out, true), view.getFloat32(out + 4, true)],
+      want,
+      `rect_corner_delta(${fields})`,
+    );
+  }
+}
 
 // WAT 362: LCG state di memori linear; cocokkan deret referensi harness.
 {

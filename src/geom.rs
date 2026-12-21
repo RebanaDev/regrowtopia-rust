@@ -921,6 +921,20 @@ pub fn flag_to_scale(flag: i32) -> f32 {
     if flag == 8 { 0.0 } else { 1.0 }
 }
 
+/// WAT `6162`: selisih dua pasangan field record 24 byte.
+///
+/// `out[0] = rec[20] - rec[12]` (offset 4), `out[1] = rec[16] - rec[8]`
+/// (offset 0). Urutan baca mengikuti WAT: `rec[16]` dan `rec[8]` di-`local.set`
+/// lebih dulu, sehingga aman bila `out` bertumpang tindih dengan `rec`.
+#[must_use]
+pub fn rect_corner_delta(out: &mut [f32; 2], rec: &[f32; 6]) -> [f32; 2] {
+    let high = rec[4];
+    let low = rec[2];
+    out[0] = rec[5] - rec[3];
+    out[1] = high - low;
+    *out
+}
+
 /// WAT `393`: geser sudut (derajat, wrap 360) menuju `target` paling jauh
 /// `max_delta`, memilih arah putar terpendek.
 ///
@@ -1511,6 +1525,27 @@ mod tests {
         assert_eq!(flag_to_scale(8).to_bits(), 0.0_f32.to_bits());
         assert_eq!(flag_to_scale(7).to_bits(), 1.0_f32.to_bits());
         assert_eq!(flag_to_scale(0).to_bits(), 1.0_f32.to_bits());
+    }
+
+    #[test]
+    fn rect_corner_delta_matches_wat() {
+        // Referensi dari harness wat2wasm+node pada badan WAT 6162.
+        let cases: [[f32; 10]; 3] = [
+            [0.0, 0.0, 10.0, 20.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [
+                0.0, 0.0, 300.0, 400.0, 100.0, 200.0, 500.0, 600.0, 700.0, 800.0,
+            ],
+        ];
+        // Harness melaporkan `[offset0, offset4]`; `out` di sini `[offset4, offset0]`.
+        let want: [[f32; 2]; 3] = [[-18.0, -9.0], [0.0, 0.0], [-200.0, -200.0]];
+        for (input, expected) in cases.iter().zip(want) {
+            let rec = [input[0], input[1], input[2], input[3], input[4], input[5]];
+            let mut out = [0.0_f32; 2];
+            let got = rect_corner_delta(&mut out, &rec);
+            assert_eq!(got[0].to_bits(), expected[0].to_bits(), "out0 {input:?}");
+            assert_eq!(got[1].to_bits(), expected[1].to_bits(), "out1 {input:?}");
+        }
     }
 
     #[test]
