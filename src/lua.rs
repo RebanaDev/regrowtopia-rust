@@ -12,7 +12,8 @@
 //! disimpan sebagai tabel global di dalam state Lua itu sendiri, dan Rust hanya
 //! menyimpan ID/primitif untuk mengaksesnya.
 
-use rlua::{Error as LuaError, Function, Lua, Value};
+pub use rlua::Error as LuaError;
+use rlua::{Function, Lua, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;

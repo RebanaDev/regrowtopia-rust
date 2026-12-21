@@ -10,6 +10,8 @@ pub mod color;
 pub mod geom;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lua;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lua_manager;
 pub mod mat4;
 pub mod sprite;
 mod trig_reduce;
