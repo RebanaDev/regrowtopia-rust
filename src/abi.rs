@@ -334,7 +334,7 @@ fn write_sprite_quad(
 const FAST_ATLAS_CAPACITY: usize = 96;
 static mut FAST_ATLAS_BUFFER: [u8; FAST_ATLAS_CAPACITY] = [0; FAST_ATLAS_CAPACITY];
 
-/// Area kerja 96 byte untuk keluaran jalur gambar penuh WAT 1981.
+/// Area kerja 96 byte untuk keluaran jalur gambar penuh dan dispatch atlas.
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_sprite_atlas_fast_buffer() -> usize {
     (&raw mut FAST_ATLAS_BUFFER).addr()
@@ -375,7 +375,7 @@ pub extern "C" fn geom_sprite_atlas_fast_quad(
     units_x: i32,
     units_y: i32,
 ) -> u32 {
-    use crate::sprite::{FastAtlasColor, FastAtlasContext, FastAtlasSprite, FastAtlasTarget};
+    use crate::sprite::{FastAtlasContext, FastAtlasSprite, FastAtlasTarget};
 
     let out = rect_buffer_ptr(&raw mut FAST_ATLAS_BUFFER, out, 80).cast::<[u32; 20]>();
     let sprite = FastAtlasSprite {
@@ -407,14 +407,130 @@ pub extern "C" fn geom_sprite_atlas_fast_quad(
     let Some(quad) = sprite.quad(context, target) else {
         return 0;
     };
+    write_fast_atlas_quad(out, quad)
+}
+
+/// Dispatch WAT 455, memakai area kerja `geom_sprite_atlas_fast_buffer`.
+/// Hasil: 0 dilewati, 1 batch cepat, 2 langsung cepat dengan RGBA, 3 langsung
+/// cepat dengan warna warisan, 4 batch atlas umum, 5 virtual cepat yang tidak
+/// dikenal, 6 virtual atlas umum, 7 diagnostik jangkar atlas umum.
+/// Kode 1–4 menulis 80 byte seperti `geom_sprite_atlas_fast_quad` (4 memakai
+/// layout batch); kode 6 hanya menulis 32 byte: batas XY lalu batas UV piksel,
+/// masing-masing dalam urutan `[kiri, atas, kanan, bawah]`. Kode lain tidak
+/// menulis. Semua kode mensyaratkan tujuan dengan ruang 80 byte yang sah.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_sprite_atlas_dispatch(
+    out: usize,
+    x: f32,
+    y: f32,
+    scale_x: f32,
+    scale_y: f32,
+    cell_width: f32,
+    cell_height: f32,
+    column: i32,
+    row: i32,
+    inset: i32,
+    flips: u32,
+    image_width: i32,
+    image_height: i32,
+    texture_width: i32,
+    texture_height: i32,
+    anchor: i32,
+    pivot_x: f32,
+    pivot_y: f32,
+    degrees: f32,
+    color: u32,
+    explicit_batch: u32,
+    default_batch: u32,
+    immediate_is_4789: u32,
+    texture_id: i32,
+    texture_name_len: i32,
+    max_y: f32,
+    blend_mode: i32,
+    texture_flags: u32,
+    snap_gate: u32,
+    explicit_snap_gate: u32,
+    default_snap_gate: u32,
+    pixels_x: i32,
+    pixels_y: i32,
+    units_x: i32,
+    units_y: i32,
+) -> u32 {
+    use crate::sprite::{
+        FastAtlasColor, FastAtlasContext, SpriteDispatch, SpriteDispatchTarget, SpriteDraw,
+    };
+
+    let out = rect_buffer_ptr(&raw mut FAST_ATLAS_BUFFER, out, 80).cast::<[u32; 20]>();
+    let draw = SpriteDraw {
+        atlas: sprite_input(
+            [x, y],
+            [scale_x, scale_y],
+            [cell_width, cell_height],
+            [column, row],
+            [inset, anchor],
+            flips,
+            [[image_width, image_height], [texture_width, texture_height]],
+        ),
+        pivot: [pivot_x, pivot_y],
+        degrees,
+        color,
+    };
+    let context = FastAtlasContext {
+        texture_id,
+        texture_name_len,
+        max_y,
+        blend_mode,
+        texture_flags: texture_flags as u8,
+        snap_gate: snap_gate as u8,
+        grid: [[pixels_x, pixels_y], [units_x, units_y]],
+    };
+    let target = SpriteDispatchTarget {
+        explicit_batch: (explicit_batch, explicit_snap_gate as u8),
+        default_batch: (default_batch, default_snap_gate as u8),
+        immediate_is_4789: immediate_is_4789 != 0,
+    };
+    match draw.dispatch(context, target) {
+        SpriteDispatch::Skipped => 0,
+        SpriteDispatch::Fast(quad) => {
+            let immediate = matches!(quad.color, FastAtlasColor::Immediate(_));
+            let status = write_fast_atlas_quad(out, quad);
+            if immediate && status == 1 { 3 } else { status }
+        }
+        SpriteDispatch::AtlasBatch { vertices, color } => {
+            write_sprite_batch(out, vertices, color);
+            4
+        }
+        SpriteDispatch::DeferFastVirtual => 5,
+        SpriteDispatch::DeferAtlasVirtual { bounds, uv_pixels } => {
+            // SAFETY: Rentang 32 byte termasuk dalam 80 byte yang diperiksa.
+            unsafe {
+                out.cast::<[[f32; 4]; 2]>()
+                    .write_unaligned([bounds, uv_pixels])
+            };
+            6
+        }
+        SpriteDispatch::DeferAnchorDiagnostic => 7,
+    }
+}
+
+fn write_sprite_batch(out: *mut [u32; 20], vertices: [[f32; 4]; 4], rgba: u32) {
+    let mut words = [0; 20];
+    for (vertex, words) in vertices.into_iter().zip(words.as_chunks_mut::<5>().0) {
+        words[..4].copy_from_slice(&vertex.map(f32::to_bits));
+        words[4] = rgba;
+    }
+    // SAFETY: Pemanggil memeriksa rentang 80 byte di area kerja.
+    unsafe { out.write_unaligned(words) };
+}
+
+fn write_fast_atlas_quad(out: *mut [u32; 20], quad: crate::sprite::FastAtlasQuad) -> u32 {
+    use crate::sprite::FastAtlasColor;
+
     let mut words = [0; 20];
     let status = match quad.color {
         FastAtlasColor::Batch(rgba) => {
-            for (vertex, words) in quad.vertices.into_iter().zip(words.as_chunks_mut::<5>().0) {
-                words[..4].copy_from_slice(&vertex.map(f32::to_bits));
-                words[4] = rgba;
-            }
-            1
+            write_sprite_batch(out, quad.vertices, rgba);
+            return 1;
         }
         FastAtlasColor::Immediate(fixed) => {
             for (vertex, words) in quad
