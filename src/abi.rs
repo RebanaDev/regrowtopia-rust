@@ -244,6 +244,40 @@ pub extern "C" fn geom_surface_first_blocking_row(
     )
 }
 
+/// Lookup tegel WAT 406 di grid render melalui parameter skalar.
+/// `gx`, `gy`, `gw`, `gh` adalah batas grid; `col`, `row` koordinat kisi;
+/// `grid_width` lebar array grid. `tile_fg`, `tile_flags`, `tile_extra`
+/// adalah data cell yang dilempar pemanggil. Mengembalikan 0 jika di luar
+/// batas atau cell kosong, selain itu memuat foreground di 16 bit rendah
+/// dan flags di 16 bit tinggi.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_surface_tile_lookup(
+    gx: i32,
+    gy: i32,
+    gw: i32,
+    gh: i32,
+    col: i32,
+    row: i32,
+    grid_width: i32,
+    tile_fg: u16,
+    tile_flags: u16,
+    _tile_extra: u32,
+) -> u32 {
+    use crate::sprite::surface::{ObstacleRow, tile_lookup};
+    tile_lookup(
+        [gx, gy, gw, gh],
+        col,
+        row,
+        grid_width,
+        move |_| Some(ObstacleRow {
+            foreground: tile_fg,
+            flags: tile_flags,
+            extra_kind: 0,
+        }),
+    )
+    .map_or(0, |(fg, flags, _)| u32::from(fg) | (u32::from(flags) << 16))
+}
+
 /// Klasifikasikan item dan tulis simpul rekaman tanpa tile ke area kerja.
 /// `attributes` memuat tipe item, byte 5, lalu byte 52 dari bit rendah.
 #[unsafe(no_mangle)]

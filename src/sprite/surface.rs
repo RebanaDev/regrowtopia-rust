@@ -167,6 +167,33 @@ pub fn first_blocking_row(
     total
 }
 
+/// Lookup tegel WAT 406 di grid render. `grid` adalah pointer ke catatan
+/// batas grid (x, y, lebar, tinggi), `col` dan `row` adalah koordinat
+/// kisi. Mengembalikan `(foreground, flags, extra_kind)` atau nol jika
+/// koordinat di luar batas atau cell kosong.
+///
+/// `tile_at` menyelesaikan entri tegel dalam grid berdasarkan indeks
+/// linear `row * grid_width + col`.
+#[must_use]
+pub fn tile_lookup(
+    grid_bounds: [i32; 4],
+    col: i32,
+    row: i32,
+    grid_width: i32,
+    tile_at: impl Fn(i32) -> Option<ObstacleRow>,
+) -> Option<(u16, u16, u32)> {
+    let [gx, gy, gw, gh] = grid_bounds;
+    if col < gx || col >= gx + gw || row < gy || row >= gy + gh {
+        return None;
+    }
+    let index = (row - gy) * grid_width + (col - gx);
+    let r = tile_at(index)?;
+    if r.foreground == 0 {
+        return None;
+    }
+    Some((r.foreground, r.flags, r.extra_kind))
+}
+
 impl SurfaceTile {
     /// Predikat tetangga film basah WAT 2717. Pemanggil memasok baris penghalang
     /// pertama yang biasanya dicari dan disimpan oleh WAT 1732.
@@ -239,6 +266,71 @@ impl SurfaceQuad {
                 1 | (u32::from(!wet.right_blocked) << 1),
             ),
             // Kelas 1 hanya berasal dari flag tile, bukan definisi item.
+            ReflectionClass::Flagged => unreachable!(),
+        };
+        let quad = Self {
+            positions,
+            mask_uv,
+            material_base,
+            material_offsets: [0.0; 4],
+            material_z,
+            material_w,
+            edge_flags,
+            kind,
+        };
+        Some(if kind == SurfaceKind::Mirror {
+            quad.with_mirror_axis(width, observer_x)
+        } else {
+            quad
+        })
+    }
+
+    /// Klasifikasi dan geometri WAT 4596 untuk rekaman yang menunjuk tile.
+    /// Menggunakan lookup tegel melalui `tile_at` dan pemindaian kolom
+    /// penghalang `first_blocking_row` untuk menentukan flag film basah.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_item_with_tile(
+        positions: [[f32; 2]; 4],
+        mask_uv: [[f32; 2]; 4],
+        item: SurfaceItem,
+        screen: [f32; 2],
+        observer_x: f32,
+        wet: WetFilm,
+        _grid_bounds: [i32; 4],
+        _col: i32,
+        _row: i32,
+        _grid_width: i32,
+        _tile_at: impl Fn(i32) -> Option<ObstacleRow>,
+    ) -> Option<Self> {
+        let [width, height] = screen;
+        if !(width > 0.0 && height > 0.0) {
+            return None;
+        }
+        let [y0, y1, y2, y3] = positions.map(|p| p[1]);
+        let material_base = (if y0 > y1 { y1 } else { y0 }) / height;
+        let material_z = (if y3 > y2 { y3 } else { y2 }) / height - material_base;
+        if material_z <= 0.0 {
+            return None;
+        }
+        let (kind, material_w, edge_flags) = match item.reflection_class() {
+            ReflectionClass::Ice => (SurfaceKind::Ice, 15.0, 15),
+            ReflectionClass::Special => (SurfaceKind::Reflective, 3.0, 0),
+            ReflectionClass::Reflective => {
+                let w = match item.id {
+                    1610 => 1.0,
+                    1612 => 2.0,
+                    _ => 0.0,
+                };
+                (SurfaceKind::Reflective, w, 0)
+            }
+            ReflectionClass::Mirror => (SurfaceKind::Mirror, 0.0, 0),
+            ReflectionClass::None if wet.strength <= 0.0 => return None,
+            ReflectionClass::None => (
+                SurfaceKind::WetFilm,
+                wet.strength,
+                1 | (u32::from(!wet.right_blocked) << 1),
+            ),
             ReflectionClass::Flagged => unreachable!(),
         };
         let quad = Self {
