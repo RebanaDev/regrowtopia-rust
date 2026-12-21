@@ -90,6 +90,19 @@ pub enum DispatchArg<'a> {
     Bool(bool),
 }
 
+/// Nilai skalar milik Rust yang bisa dikonversi ke Lua (untuk data host).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LuaScalar {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Num(f64),
+    Str(String),
+}
+
+/// Satu pasangan kunci-nilai data host.
+pub type LuaField = (String, LuaScalar);
+
 /// State internal timer (hanya primitif, referensi Lua disimpan di state Lua).
 #[allow(dead_code)]
 struct TimerInfo {
@@ -155,6 +168,27 @@ pub trait LuaHost: std::fmt::Debug {
     /// Panggir varian masuk (v).
     fn on_variant(&self, _v: &[Value]) -> bool {
         false
+    }
+    /// Kirim daftar varian ke server.
+    fn on_send_variant_list(&self, _variants: &rlua::Table) {}
+    /// Data dunia saat ini sebagai pasangan kunci-nilai.
+    fn get_world(&self) -> Vec<LuaField> {
+        Vec::new()
+    }
+    /// Snapshot satu tile (x, y) atau nil.
+    fn get_tile(&self, _x: i64, _y: i64) -> Option<Vec<LuaField>> {
+        None
+    }
+    /// Kirim permintaan HTTP; kembalikan (sukses, isi).
+    fn make_request(
+        &self,
+        _url: &str,
+        _method: &str,
+        _headers: &rlua::Table,
+        _content: &str,
+        _timeout_ms: f64,
+    ) -> (bool, String) {
+        (false, String::new())
     }
     /// Panggil input (kind, x, y).
     fn on_input(&self, kind: InputType, x: f64, y: f64) -> bool;
@@ -482,11 +516,8 @@ impl LuaSandbox {
                 Ok(types)
             })?,
         )?;
-        globals.set("Input", input_table)?;
-
         // Input.IsKeyDown(code) membaca status tombol dari host.
         let host_key = Rc::clone(&host);
-        let input_table: rlua::Table = globals.get("Input")?;
         input_table.set(
             "IsKeyDown",
             lua.create_function(move |_, code: i64| {
@@ -1219,6 +1250,145 @@ impl LuaSandbox {
                 Ok(())
             })?,
         )?;
+
+        // ===== Global asli: alias langsung ke API =====
+        let host_gt = Rc::clone(&host);
+        globals.set(
+            "GetTime",
+            lua.create_function(move |_, ()| {
+                let h = host_gt.borrow();
+                Ok(h.now_ms())
+            })?,
+        )?;
+        let host_gs = Rc::clone(&host);
+        globals.set(
+            "GetScreen",
+            lua.create_function(move |ctx, ()| {
+                let h = host_gs.borrow();
+                let screen = h.get_screen();
+                let screen_table = ctx.create_table()?;
+                screen_table.set("width", screen.width)?;
+                screen_table.set("height", screen.height)?;
+                Ok(screen_table)
+            })?,
+        )?;
+        let host_ik = Rc::clone(&host);
+        globals.set(
+            "IsKeyDown",
+            lua.create_function(move |_, code: i64| {
+                let h = host_ik.borrow();
+                Ok(h.is_key_down(code))
+            })?,
+        )?;
+        let host_sp = Rc::clone(&host);
+        globals.set(
+            "SendPacket",
+            lua.create_function(move |_, (kind, text): (i64, String)| {
+                let h = host_sp.borrow();
+                h.on_send_packet(kind, &text);
+                Ok(())
+            })?,
+        )?;
+        let host_sv = Rc::clone(&host);
+        globals.set(
+            "SendVariantList",
+            lua.create_function(
+                move |ctx, (variants, netid, delay): (rlua::Table, Option<i64>, Option<f64>)| {
+                    let _ = netid;
+                    let _ = delay;
+                    let _ = ctx;
+                    let h = host_sv.borrow();
+                    h.on_send_variant_list(&variants);
+                    Ok(())
+                },
+            )?,
+        )?;
+        let host_gw = Rc::clone(&host);
+        globals.set(
+            "GetWorld",
+            lua.create_function(move |ctx, ()| {
+                let h = host_gw.borrow();
+                let t = ctx.create_table()?;
+                for (k, v) in h.get_world() {
+                    match v {
+                        LuaScalar::Nil => {
+                            t.set(k, Value::Nil)?;
+                        }
+                        LuaScalar::Bool(b) => {
+                            t.set(k, b)?;
+                        }
+                        LuaScalar::Int(i) => {
+                            t.set(k, i)?;
+                        }
+                        LuaScalar::Num(n) => {
+                            t.set(k, n)?;
+                        }
+                        LuaScalar::Str(s) => {
+                            t.set(k, s)?;
+                        }
+                    }
+                }
+                Ok(t)
+            })?,
+        )?;
+        let host_gti = Rc::clone(&host);
+        globals.set(
+            "GetTile",
+            lua.create_function(move |ctx, (x, y): (i64, i64)| {
+                let h = host_gti.borrow();
+                match h.get_tile(x, y) {
+                    Some(fields) => {
+                        let t = ctx.create_table()?;
+                        for (k, v) in fields {
+                            match v {
+                                LuaScalar::Nil => {
+                                    t.set(k, Value::Nil)?;
+                                }
+                                LuaScalar::Bool(b) => {
+                                    t.set(k, b)?;
+                                }
+                                LuaScalar::Int(i) => {
+                                    t.set(k, i)?;
+                                }
+                                LuaScalar::Num(n) => {
+                                    t.set(k, n)?;
+                                }
+                                LuaScalar::Str(s) => {
+                                    t.set(k, s)?;
+                                }
+                            }
+                        }
+                        Ok(Value::Table(t))
+                    }
+                    None => Ok(Value::Nil),
+                }
+            })?,
+        )?;
+        let host_mr = Rc::clone(&host);
+        globals.set(
+            "MakeRequest",
+            lua.create_function(
+                move |ctx,
+                      (url, method, headers, content, timeout): (
+                    String,
+                    Option<String>,
+                    Option<rlua::Table>,
+                    Option<String>,
+                    Option<f64>,
+                )| {
+                    let h = host_mr.borrow();
+                    let headers = headers.unwrap_or(ctx.create_table()?);
+                    let (ok, body) = h.make_request(
+                        &url,
+                        method.as_deref().unwrap_or("GET"),
+                        &headers,
+                        content.as_deref().unwrap_or(""),
+                        timeout.unwrap_or(10000.0),
+                    );
+                    Ok((ok, body))
+                },
+            )?,
+        )?;
         drop(globals);
 
         Ok(Self {
@@ -1667,5 +1837,92 @@ mod tests {
         sandbox.load_script().unwrap();
         let id: String = sandbox.lua.globals().get("id").unwrap();
         assert_eq!(id, "my-script");
+    }
+
+    #[test]
+    fn input_table_memiliki_konstanta_dan_tipe() {
+        let host: Rc<RefCell<dyn LuaHost>> = Rc::new(RefCell::new(TestHost));
+        let config = LuaSandboxConfig {
+            name: "input".into(),
+            source: r#"
+                down = Input.PointerDown
+                types = Input.GetTypes()
+            "#
+            .into(),
+            start_time_ms: 0.0,
+        };
+        let mut sandbox = LuaSandbox::new(config, host).unwrap();
+        sandbox.load_script().unwrap();
+        let globals = sandbox.lua.globals();
+        assert_eq!(globals.get::<_, i64>("down").unwrap(), 0);
+        let types: rlua::Table = globals.get("types").unwrap();
+        assert_eq!(types.get::<_, String>(1).unwrap(), "PointerDown");
+    }
+
+    #[test]
+    fn halaman_tile_dan_dunia_dikirim_ke_lua() {
+        struct WorldHost;
+        impl std::fmt::Debug for WorldHost {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("WorldHost")
+            }
+        }
+        impl LuaHost for WorldHost {
+            fn now_ms(&self) -> f64 {
+                0.0
+            }
+            fn on_proton_event(&self, _id: &str, _event: &str, _value: f64) -> bool {
+                false
+            }
+            fn on_ui_event(&self, _id: &str, _event: &str, _value: f64) -> bool {
+                false
+            }
+            fn on_input(&self, _kind: InputType, _x: f64, _y: f64) -> bool {
+                false
+            }
+            fn get_screen(&self) -> Screen {
+                Screen {
+                    width: 800.0,
+                    height: 600.0,
+                }
+            }
+            fn get_settings(&self) -> ClientSettings {
+                ClientSettings::default()
+            }
+            fn get_players(&self) -> Vec<PlayerInfo> {
+                Vec::new()
+            }
+            fn get_local(&self) -> LocalPlayer {
+                LocalPlayer {
+                    netid: -1,
+                    name: "me".into(),
+                    pos: PlayerPos { x: 0.0, y: 0.0 },
+                }
+            }
+            fn get_world(&self) -> Vec<LuaField> {
+                vec![("name".into(), LuaScalar::Str("START".into()))]
+            }
+            fn get_tile(&self, x: i64, y: i64) -> Option<Vec<LuaField>> {
+                (x == 1 && y == 2).then(|| vec![("fg".into(), LuaScalar::Int(42))])
+            }
+        }
+        let host: Rc<RefCell<dyn LuaHost>> = Rc::new(RefCell::new(WorldHost));
+        let config = LuaSandboxConfig {
+            name: "world".into(),
+            source: r#"
+                wn = GetWorld().name
+                t = GetTile(1, 2)
+                fg = t and t.fg
+                missing = GetTile(9, 9) == nil
+            "#
+            .into(),
+            start_time_ms: 0.0,
+        };
+        let mut sandbox = LuaSandbox::new(config, host).unwrap();
+        sandbox.load_script().unwrap();
+        let globals = sandbox.lua.globals();
+        assert_eq!(globals.get::<_, String>("wn").unwrap(), "START");
+        assert_eq!(globals.get::<_, i64>("fg").unwrap(), 42);
+        assert!(globals.get::<_, bool>("missing").unwrap());
     }
 }
