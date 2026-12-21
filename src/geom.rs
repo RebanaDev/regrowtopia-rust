@@ -1633,6 +1633,101 @@ pub fn cmp_f128(a_lo: i64, a_hi: i64, b_lo: i64, b_hi: i64) -> i32 {
     res
 }
 
+/// WAT `1364`: aproksimasi `sin(x)` lewat rasio polinomial `x * P(x²) / Q(x²)`.
+///
+/// Semua konstanta persis pola bit `f64` dari WAT.
+#[must_use]
+pub fn sin_poly_f64(x: f64) -> f64 {
+    let p = f64::from_bits(0x3f02_3de1_0dfd_f709);
+    let p = p * x + f64::from_bits(0x3f49_efe0_7501_b288);
+    let p = p * x + f64::from_bits(0xbfa4_8228_b568_8f3b);
+    let p = p * x + f64::from_bits(0x3fc9_c155_0e88_4455);
+    let p = p * x + f64::from_bits(0xbfd4_d612_03eb_6f7d);
+    let p = p * x + f64::from_bits(0x3fc5_5555_5555_5555);
+    let q = f64::from_bits(0x3fb3_b8c5_b12e_9282);
+    let q = q * x + f64::from_bits(0xbfe6_066c_1b8d_0159);
+    let q = q * x + f64::from_bits(0x4000_2ae5_9c59_8ac8);
+    let q = q * x + f64::from_bits(0xc003_3a27_1c8a_2d4b);
+    let q = q * x + 1.0;
+    x * p / q
+}
+
+/// WAT `1640`: predikat karakter khusus (rentang CJK/punctuation tertentu).
+#[must_use]
+pub fn is_special_char_1640(c: i32) -> bool {
+    // Index br_table = c - 10, rentang 0..=116 (c 10..=126) menuju @1 (true);
+    // default (index di luar rentang) jatuh ke @5 → lanjut pemeriksaan berikut.
+    const TRUE_CHARS: [i32; 15] = [
+        10, 13, 33, 40, 41, 44, 46, 47, 59, 91, 92, 93, 123, 124, 125,
+    ];
+    if c <= 65280 {
+        let idx = c - 10;
+        if (idx as u32) <= 116 {
+            return TRUE_CHARS.contains(&c);
+        }
+        let off = c - 12289;
+        if (off as u32) > 12 {
+            return c == 12539;
+        }
+        if (1i32.wrapping_shl(off as u32)) & 6147 == 0 {
+            return c == 12539;
+        }
+        return true;
+    }
+    let off = c - 65281;
+    // select: cond=(off <=u 26) ? ((1<<off)&67125633 != 0) : 1
+    let sel = if (off as u32) <= 26 {
+        (1i32.wrapping_shl(off as u32)) & 67125633 != 0
+    } else {
+        true
+    };
+    if sel {
+        return true;
+    }
+    if ((c - 65371) as u32) < 3 {
+        return true;
+    }
+    c == 65509
+}
+
+/// WAT `2672`: bandingkan `f128` `(lo, hi)` dengan `f64` bit-pattern `i64`.
+///
+/// Hasil `-1` bila lebih kecil, `0` sama, `1` lebih besar/NaN.
+#[must_use]
+pub fn cmp_f128_f64(a_lo: i64, a_hi: i64, b_bits: i64) -> i32 {
+    let mut res = -1i32;
+    'outer: {
+        let ah = (a_hi & i64::MAX) as u64;
+        let bh = (b_bits & i64::MAX) as u64;
+        const INF: u64 = 9223090561878065152;
+        if ah > INF || (ah == INF && a_lo != 0) {
+            break 'outer;
+        }
+        if bh > INF && bh != INF {
+            break 'outer;
+        }
+        if a_lo | a_hi | b_bits == 0 {
+            return 0;
+        }
+        if a_hi & b_bits >= 0 {
+            if a_hi != b_bits && a_hi < b_bits {
+                break 'outer;
+            }
+            return i32::from(a_lo | a_hi ^ b_bits != 0);
+        }
+        let cond = if a_hi == b_bits {
+            a_lo != 0
+        } else {
+            a_hi > b_bits
+        };
+        if cond {
+            break 'outer;
+        }
+        res = i32::from(a_lo | a_hi ^ b_bits != 0);
+    }
+    res
+}
+
 /// WAT `2542`: geser kiri logis `i64` dengan perilaku WAT.
 ///
 /// Bila `shift < 0` dan `<u -63` (yaitu bukan negasi kecil), hasil `0`.
@@ -2764,6 +2859,63 @@ mod tests {
         ];
         for (al, ah, bl, bh, want) in cases {
             assert_eq!(cmp_f128(al, ah, bl, bh), want, "1088({al},{ah},{bl},{bh})");
+        }
+    }
+
+    #[test]
+    fn sin_poly_f64_matches_wat_1364() {
+        use crate::geom::sin_poly_f64;
+        // Acuan dari eksekusi WAT asli lewat harness (to_bits).
+        let cases: [(f64, u64); 8] = [
+            (0.0, 0x0000_0000_0000_0000),
+            (0.5, 0x3fbc_5831_ac9a_ccb2),
+            (1.0, 0x3fdf_4e6a_3d37_ca5a),
+            (-1.0, 0xbfbe_5e4c_6891_a7dd),
+            (3.141_592_653_589_793, 0x3fc6_4893_07e0_f62d),
+            (2.0, 0x4020_784b_b376_1b20),
+            (10.0, 0xbfdc_7f4e_1ef9_5f99),
+            (123.456, 0x4020_7842_8dbe_c1d0),
+        ];
+        for (x, bits) in cases {
+            assert_eq!(sin_poly_f64(x).to_bits(), bits, "1364({x})");
+        }
+    }
+
+    #[test]
+    fn is_special_char_1640_matches_wat() {
+        use crate::geom::is_special_char_1640;
+        // Acuan dari eksekusi WAT asli lewat harness.
+        let cases: [(i32, bool); 10] = [
+            (20, false),
+            (23, false),
+            (43, false),
+            (12289, true),
+            (12539, true),
+            (65281, true),
+            (65371, true),
+            (65509, true),
+            (10, true),
+            (127, false),
+        ];
+        for (c, want) in cases {
+            assert_eq!(is_special_char_1640(c), want, "1640({c})");
+        }
+    }
+
+    #[test]
+    fn cmp_f128_f64_matches_wat_2672() {
+        use crate::geom::cmp_f128_f64;
+        // Acuan dari eksekusi WAT asli lewat harness.
+        let cases: [(i64, i64, i64, i32); 6] = [
+            (0, 0, 0, 0),
+            (2, 0, 1, -1),
+            (0, -1, 0, -1),
+            (3, 0, 3, -1),
+            (1, 0x7ff8_0000_0000_0000, 0, 1),
+            (5, 0, 3, -1),
+        ];
+        for (al, ah, b, want) in cases {
+            assert_eq!(cmp_f128_f64(al, ah, b), want, "2672({al},{ah},{b})");
         }
     }
 

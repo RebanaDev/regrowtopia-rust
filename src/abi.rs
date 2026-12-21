@@ -7,20 +7,20 @@
 use crate::geom::{
     TILE_CATALOG_ENTRY_SIZE, TILE_RENDER_RECORD_SIZE, TileRenderCatalog, acosf, ascii_to_lower,
     ascii_to_lower_masked, ascii_to_upper, ascii_to_upper_masked, atan2f, canonical_item_id_3059,
-    classify_f32_exponent, classify_f64_exponent, cmp_f128, constant_0_45_f32, constant_127_i32,
-    constant_four_i32, constant_minus_4_46_f32, constant_minus_one_i32, constant_one_f32,
-    constant_one_i32, constant_three_i32, constant_two_i32, constant_zero_f32, constant_zero_i32,
-    constant_zero_i64, cos_kernel, first_i32, flag_to_scale, grid_row_offset, grid_row_offset_2248,
-    identity_i32, is_even, is_excluded_id_1673, is_id_1025, is_id_2048_range_or_3788, is_id_2974,
-    is_id_3442_or_3696, is_id_set_1986, is_leap_year_2570, is_power_of_two_or_zero,
-    is_special_tile_id, is_special_tile_id_1371, is_special_tile_id_1996, is_special_tile_id_5438,
-    item_scale, lcg_rand_range, lerp_random, mask_item_index_2081, move_towards,
-    move_towards_angle, non_negative_or, offset_plus_20, rect_corner_delta, rect_expand,
-    rect_from_xywh, rect_overlaps, rect_record_size, rect_translate_scalars, rotate_xor_mask,
-    round_f64_half_even, scale_high_res, scale_index_16, second_i32, select_small_byte,
-    shl_i64_wat, signed_to_unit, sin_kernel, swap_low_bytes, tile_render_position_from_record,
-    translate_rect_in_place, unsigned_span_min, vec2_angle_degrees, vec2_distance, vec2_length,
-    vec2_normalize_in_place,
+    classify_f32_exponent, classify_f64_exponent, cmp_f128, cmp_f128_f64, constant_0_45_f32,
+    constant_127_i32, constant_four_i32, constant_minus_4_46_f32, constant_minus_one_i32,
+    constant_one_f32, constant_one_i32, constant_three_i32, constant_two_i32, constant_zero_f32,
+    constant_zero_i32, constant_zero_i64, cos_kernel, first_i32, flag_to_scale, grid_row_offset,
+    grid_row_offset_2248, identity_i32, is_even, is_excluded_id_1673, is_id_1025,
+    is_id_2048_range_or_3788, is_id_2974, is_id_3442_or_3696, is_id_set_1986, is_leap_year_2570,
+    is_power_of_two_or_zero, is_special_char_1640, is_special_tile_id, is_special_tile_id_1371,
+    is_special_tile_id_1996, is_special_tile_id_5438, item_scale, lcg_rand_range, lerp_random,
+    mask_item_index_2081, move_towards, move_towards_angle, non_negative_or, offset_plus_20,
+    rect_corner_delta, rect_expand, rect_from_xywh, rect_overlaps, rect_record_size,
+    rect_translate_scalars, rotate_xor_mask, round_f64_half_even, scale_high_res, scale_index_16,
+    second_i32, select_small_byte, shl_i64_wat, signed_to_unit, sin_kernel, sin_poly_f64,
+    swap_low_bytes, tile_render_position_from_record, translate_rect_in_place, unsigned_span_min,
+    vec2_angle_degrees, vec2_distance, vec2_length, vec2_normalize_in_place,
 };
 use crate::mat4::{self, Mat4};
 use crate::uno::{COLORS, Card, Kind, Phase, Player, Uno};
@@ -289,6 +289,24 @@ pub extern "C" fn geom_classify_f64_exponent(bits: i64) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_is_id_set_1986(id: i32) -> u32 {
     u32::from(is_id_set_1986(id))
+}
+
+/// WAT 1364: aproksimasi sin(x) via rasio polinomial.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_sin_poly_f64(x: f64) -> f64 {
+    sin_poly_f64(x)
+}
+
+/// WAT 1640: predikat karakter khusus.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_is_special_char_1640(c: i32) -> u32 {
+    u32::from(is_special_char_1640(c))
+}
+
+/// WAT 2672: banding f128 (lo, hi) vs f64 bit-pattern.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_cmp_f128_f64(a_lo: i64, a_hi: i64, b_bits: i64) -> i32 {
+    cmp_f128_f64(a_lo, a_hi, b_bits)
 }
 
 /// WAT 1504: pembulatan `f64` ke bilangan bulat terdekat (half-to-even).
