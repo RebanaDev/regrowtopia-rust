@@ -218,6 +218,7 @@ impl LuaSandbox {
         globals.set("__timer_callbacks", lua.create_table()?)?;
         globals.set("__component_defs", lua.create_table()?)?;
         globals.set("__component_instances", lua.create_table()?)?;
+        globals.set("__hooks", lua.create_table()?)?;
 
         // ===== Host API =====
         let host_table = lua.create_table()?;
@@ -756,24 +757,48 @@ impl LuaSandbox {
         let host_hk1 = Rc::clone(&host);
         hook_table.set(
             "AddHook",
-            lua.create_function(move |_, (_event, _name, _callback): (String, String, Function)| {
+            lua.create_function(move |ctx, (_event, _name, _callback): (String, String, Function)| {
                 let _h = host_hk1.borrow();
+                let globals = ctx.globals();
+                let hooks: rlua::Table = globals.get("__hooks")?;
+                let event_table: rlua::Table = match hooks.get::<_, Option<rlua::Table>>(_event.clone())? {
+                    Some(t) => t,
+                    None => {
+                        let t = ctx.create_table()?;
+                        hooks.set(_event.clone(), t.clone())?;
+                        t
+                    }
+                };
+                event_table.set(_name, _callback)?;
                 Ok(())
             })?,
         )?;
         let host_hk2 = Rc::clone(&host);
         hook_table.set(
             "RemoveHook",
-            lua.create_function(move |_, (_event, _name): (String, String)| {
+            lua.create_function(move |ctx, (_event, _name): (String, String)| {
                 let _h = host_hk2.borrow();
+                let globals = ctx.globals();
+                let hooks: rlua::Table = globals.get("__hooks")?;
+                if let Ok(Some(event_table)) = hooks.get::<_, Option<rlua::Table>>(_event.clone()) {
+                    let _ = event_table.raw_set(_name, Value::Nil);
+                }
                 Ok(())
             })?,
         )?;
         let host_hk3 = Rc::clone(&host);
         hook_table.set(
             "RunHook",
-            lua.create_function(move |_, (_event, _args): (String, rlua::Table)| {
+            lua.create_function(move |ctx, (_event, _args): (String, rlua::Table)| {
                 let _h = host_hk3.borrow();
+                let globals = ctx.globals();
+                let hooks: rlua::Table = globals.get("__hooks")?;
+                if let Ok(Some(event_table)) = hooks.get::<_, Option<rlua::Table>>(_event.clone()) {
+                    for pair in event_table.pairs::<String, Function>() {
+                        let (_k, cb) = pair?;
+                        let _ = cb.call::<_, ()>((_args.clone(),));
+                    }
+                }
                 Ok(())
             })?,
         )?;
@@ -890,7 +915,6 @@ impl LuaSandbox {
 
     /// Jalankan satu tik update (timer + komponen).
     pub fn update(&mut self, _dt_ms: f64) -> Result<LuaStatus, LuaError> {
-        let now = self.started.elapsed().as_secs_f64() * 1000.0;
 
         // Cek sleep deadline.
         {
@@ -900,30 +924,11 @@ impl LuaSandbox {
             }
         }
 
-        // Proses timer yang sudah jatuh tempo.
+        // Panggil hook OnUpdate yang terdaftar dari skrip Lua (timer + komponen).
         let globals = self.lua.globals();
-        let callbacks: rlua::Table = globals.get("__timer_callbacks")?;
-        let mut to_remove: Vec<u32> = Vec::new();
-        for timer in self.timers.iter_mut().flatten() {
-            if now >= timer.due {
-                if let Ok(Some(cb)) = callbacks.get::<_, Option<Function>>(timer.timer_id) {
-                    let _ = cb.call::<(), ()>(());
-                }
-                match timer.interval {
-                    Some(interval) => {
-                        timer.due = now + interval;
-                    }
-                    None => {
-                        to_remove.push(timer.timer_id);
-                    }
-                }
-            }
-        }
-        for id in to_remove {
-            self.timers
-                .retain(|t| t.as_ref().is_none_or(|t| t.timer_id != id));
-            let _ = callbacks.raw_set(id, Value::Nil);
-        }
+        let run_hook: Function = globals.get("RunHook")?;
+        let args = self.lua.create_table()?;
+        let _ = run_hook.call::<_, ()>(("OnUpdate", args));
 
         Ok(self.status)
     }
