@@ -16,7 +16,8 @@ const hooks = {
   1246: ["context", 1, 1], 548: ["begin", 1], 588: ["enableArray", 1], 691: ["white", 4],
   2785: ["bind", 1], 2786: ["apply", 2], 2779: ["reset", 2],
   579: ["attribute", 5], 528: ["end", 1], 690: ["disableArray", 1], 1141: ["bindBuffer", 2],
-  83: ["glAttribute", 6], 1140: ["glBind", 2], 3: ["allocate", 2, 1], 745: ["blend", 2],
+  83: ["glAttribute", 6], 1140: ["glBind", 2], 3: ["allocate", 2, 1],
+  79: ["blendSeparate", 4], 253: ["blend", 2],
   959: ["hasContext", 0, 1], 151: ["genBuffer", 2], 3165: ["prepare", 1, 1],
   2160: ["stageIndices", 5, 1], 89: ["glBufferData", 4], 129: ["glArrays", 3], 182: ["glElements", 4],
 };
@@ -25,7 +26,7 @@ const hooks = {
 const unused = { 0: [0, 1], 2: [3], 4: [1], 5: [4], 6: [2], 8: [1, 1], 12: [6],
   359: [1], 361: [1, 1], 363: [0, 1], 365: [1], 367: [1], 368: [1], 375: [1, 1],
   376: [1], 379: [1, 1], 383: [1], 408: [1], 416: [1, 1], 609: [1], 696: [1], 3162: [0] };
-const helperIds = [4860, 1700, 3167, 3174, 3169, 845];
+const helperIds = [4860, 1700, 3167, 3174, 3169, 845, 745];
 const signature = (params, result) =>
   `${params ? ` (param ${Array(params).fill("i32").join(" ")})` : ""}${result ? " (result i32)" : ""}`;
 const translate = (body) => body.replace(/\bcall (\d+)\b/g, (_, callee) => {
@@ -97,6 +98,7 @@ function prepare(count) {
 let materialCalls;
 const { instance: { exports: wasm } } = await WebAssembly.instantiate(binary, { trace: {
   blend: (...args) => materialCalls.push(["faktor", ...args]),
+  blendSeparate: (...args) => materialCalls.push(["faktorTerpisah", ...args]),
   context: (handle) => { assert.equal(handle, batch); return context; },
   begin: (blend) => {
     assert.equal(blend, 3042);
@@ -179,36 +181,57 @@ const { instance: { exports: wasm } } = await WebAssembly.instantiate(binary, { 
   glBufferData: (target, size, pointer, usage) => record("upload", target, usage, bytes(pointer, size)),
 } });
 view = new DataView(wasm.memory.buffer);
-// Bandingkan urutan dan argumen 2786/2779 di batas 548/528/745/691.
+// Pakai kompatibilitas yang sudah diinisialisasi; WAT 745 berjalan hingga impor 253/79.
+put(448968, compat);
+view.setUint8(448972, 1);
 const probe = 1024;
-let actual, flags;
-const legacy = createLegacySpriteMaterialHooks({
+let actual, flags, state;
+const gl = {
   BLEND: 3042, ZERO: 0, ONE: 1, SRC_ALPHA: 770, ONE_MINUS_SRC_ALPHA: 771, DST_COLOR: 774,
   enable: (...args) => actual.push(["aktif", ...args]),
   disable: (...args) => actual.push(["nonaktif", ...args]),
   blendFunc: (...args) => actual.push(["faktor", ...args]),
-}, {
+  blendFuncSeparate: (...args) => actual.push(["faktorTerpisah", ...args]),
+};
+const options = {
   textureState: () => ({ flags }),
   setColorFixed: (...args) => actual.push(["warna", ...args]),
-});
-for (const blendMode of [-1, 0, 1, 2, 3, 4, 5]) {
-  for (flags of [0, 1, 128, 129]) {
-    for (const color of [0xffffffff, 0xf0a05080, 0xff00ff01]) {
-      view.setUint8(probe + 40, flags);
-      put(probe + 48, blendMode);
-      for (const [hook, id] of [["apply", 2786], ["reset", 2779]]) {
-        materialCalls = [];
-        actual = [];
-        wasm[`f${id}`](probe, color);
-        legacy[hook]({ texture: probe, blendMode, color });
-        assert.deepEqual(actual, materialCalls, `WAT ${id}: mode ${blendMode}, flags ${flags}, warna ${color}`);
+};
+const defaults = createLegacySpriteMaterialHooks(gl, options);
+const legacy = createLegacySpriteMaterialHooks(gl, { ...options, renderState: () => state });
+function compareMaterial(passActive, passFlags, compatMode, adapter) {
+  view.setUint8(422761, passActive);
+  view.setUint8(422763, passFlags);
+  put(compat + 12816, compatMode);
+  for (const blendMode of [-1, 0, 1, 2, 3, 4, 5]) {
+    for (flags of [0, 1, 128, 129]) {
+      for (const color of [0xffffffff, 0xf0a05080, 0xff00ff01]) {
+        view.setUint8(probe + 40, flags);
+        put(probe + 48, blendMode);
+        for (const [hook, id] of [["apply", 2786], ["reset", 2779]]) {
+          materialCalls = [];
+          actual = [];
+          wasm[`f${id}`](probe, color);
+          adapter[hook]({ texture: probe, blendMode, color });
+          assert.deepEqual(actual, materialCalls, `WAT ${id}: pass ${passActive}/${passFlags}, kompat ${compatMode}, mode ${blendMode}, flags tekstur ${flags}, warna ${color}`);
+        }
       }
     }
   }
 }
+compareMaterial(0, 0, 0, defaults);
+for (const passActive of [0, 1, 2, 129]) {
+  for (const passFlags of [0, 1, 128, 129]) {
+    for (const compatMode of [0, 2, 3]) {
+      state = { passActive, passFlags, compatMode };
+      compareMaterial(passActive, passFlags, compatMode, legacy);
+    }
+  }
+}
 materialCalls = undefined;
-put(448968, compat);
-view.setUint8(448972, 1);
+view.setUint8(422761, 0);
+view.setUint8(422763, 0);
+put(compat + 12816, 0);
 // Execute the WAT constructor to obtain the original full index table.
 wasm.f4860(ctor);
 put(449396, int(ctor + 44));
