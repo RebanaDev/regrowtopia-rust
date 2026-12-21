@@ -605,6 +605,79 @@ pub fn cos_kernel(x: f64) -> f32 {
     (high + low) as f32
 }
 
+/// Sinus dan kosinus f32 WAT 382 dan 386, termasuk reduksi argumen 2666.
+#[must_use]
+pub fn sin_cos_f32(x: f32) -> (f32, f32) {
+    use core::f64::consts::{FRAC_PI_2, PI, TAU};
+    const THREE_HALF_PI: f64 = f64::from_bits(0x4012_d97c_7f33_21d2);
+    let a = x.to_bits() & F32_ABS;
+    let negative = x.is_sign_negative();
+    let d = f64::from(x);
+    match a {
+        0..964_689_920 => (x, 1.0),
+        964_689_920..=1_061_752_794 => (sin_kernel(d), cos_kernel(d)),
+        1_061_752_795..=1_075_235_811 => {
+            if negative {
+                let r = d + FRAC_PI_2;
+                (-cos_kernel(r), sin_kernel(r))
+            } else {
+                (cos_kernel(d + -FRAC_PI_2), sin_kernel(FRAC_PI_2 - d))
+            }
+        }
+        1_075_235_812..=1_081_824_209 => {
+            let r = if negative { PI } else { -PI } + d;
+            (sin_kernel(-r), -cos_kernel(r))
+        }
+        1_081_824_210..=1_085_271_519 => {
+            if negative {
+                (
+                    cos_kernel(d + THREE_HALF_PI),
+                    sin_kernel(-THREE_HALF_PI - d),
+                )
+            } else {
+                let r = d + -THREE_HALF_PI;
+                (-cos_kernel(r), sin_kernel(r))
+            }
+        }
+        1_085_271_520..=1_088_565_717 => {
+            let r = if negative { TAU } else { -TAU } + d;
+            (sin_kernel(r), cos_kernel(r))
+        }
+        F32_INF.. => (f32::NAN, f32::NAN),
+        _ => {
+            let (n, r) = if a <= 1_305_022_426 {
+                reduce_medium(d)
+            } else {
+                crate::trig_reduce::reduce_large(x)
+            };
+            match n & 3 {
+                0 => (sin_kernel(r), cos_kernel(r)),
+                1 => (cos_kernel(r), sin_kernel(-r)),
+                2 => (sin_kernel(-r), -cos_kernel(r)),
+                _ => (-cos_kernel(r), sin_kernel(r)),
+            }
+        }
+    }
+}
+
+fn reduce_medium(x: f64) -> (i32, f64) {
+    const ROUND: f64 = 6_755_399_441_055_744.0;
+    const INV_HALF_PI: f64 = f64::from_bits(0x3fe4_5f30_6dc9_c883);
+    const BOUND: f64 = f64::from_bits(0x3fe9_21fb_6000_0000);
+    let n = (x * INV_HALF_PI + ROUND) - ROUND;
+    let remainder = |q| {
+        (x + q * f64::from_bits(0xbff9_21fb_5000_0000)) + q * f64::from_bits(0xbe51_10b4_611a_6263)
+    };
+    let r = remainder(n);
+    if r < -BOUND {
+        (n as i32 - 1, remainder(n - 1.0))
+    } else if r > BOUND {
+        (n as i32 + 1, remainder(n + 1.0))
+    } else {
+        (n as i32, r)
+    }
+}
+
 // Empat kelompok f32 di segmen data 21, alamat 387984–388047.
 const ATAN2_BOTH_INFINITE: [u32; 4] = [0x3f49_0fdb, 0xbf49_0fdb, 0x4016_cbe4, 0xc016_cbe4];
 const ATAN2_X_INFINITE: [u32; 4] = [0, 0x8000_0000, 0x4049_0fdb, 0xc049_0fdb];

@@ -15,14 +15,26 @@ pub struct AtlasSprite {
     pub anchor: i32,
 }
 
-/// Pivot dalam koordinat layar dan koefisien rotasi yang disediakan pemanggil.
-/// Untuk mengikuti WAT 1217, hitung koefisien dari `(derajat * PI) / 180`
-/// dengan kedua operasi dalam f32. Kernel ini tidak menghitung trigonometrinya.
+/// Pivot dalam koordinat layar dan koefisien rotasi.
 #[derive(Clone, Copy, Debug)]
 pub struct SpriteRotation {
     pub pivot: [f32; 2],
     pub sin: f32,
     pub cos: f32,
+}
+
+impl SpriteRotation {
+    /// WAT 1217 melewati rotasi untuk ±0 derajat, sebelum membaca pivot.
+    /// Untuk sudut lain, perkalian dan pembagian masing-masing dibulatkan ke f32.
+    #[must_use]
+    pub fn from_degrees(pivot: [f32; 2], degrees: f32) -> Option<Self> {
+        if degrees == 0.0 {
+            return None;
+        }
+        let radians = (degrees * core::f32::consts::PI) / 180.0;
+        let (sin, cos) = crate::geom::sin_cos_f32(radians);
+        Some(Self { pivot, sin, cos })
+    }
 }
 
 impl AtlasSprite {
