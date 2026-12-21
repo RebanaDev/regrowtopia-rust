@@ -12,13 +12,15 @@ memindahkan satu bagian, lalu membuktikan hasilnya sama dengan aslinya.
 | Bagian | Keadaan |
 |---|---|
 | Aturan permainan kartu UNO (`lua/proton_uno.lua`) | Selesai dipindahkan, ada unit test |
-| Fungsi geometri 2D | 4 fungsi dipindahkan, hasil diuji terhadap WAT asli |
-| 10 skrip Lua | Ditahan utuh di dalam modul WASM |
+| Fungsi geometri 2D dan sprite | Dipindahkan, diuji bit demi bit terhadap WAT asli |
+| ABI warna render | Dipindahkan, diuji terhadap WAT asli |
+| 10 skrip Lua | Ditahan utuh di dalam modul WASM; dijalankan di build native |
+| Runtime Lua (`src/lua.rs`, `src/lua_manager.rs`) | Berjalan native: API skrip, timer, hook, dispatch event |
 | Mesin, UI, jaringan, mini-game lain | Belum dipindahkan |
 
-Yang sudah setara secara pasti adalah **isi 10 skrip Lua** dan **hasil hitung 4
-fungsi geometri**. Aturan UNO setara secara perilaku untuk aturan yang sudah
-diuji, tetapi belum dijalankan berdampingan dengan versi Lua aslinya.
+Yang sudah setara secara pasti adalah **isi 10 skrip Lua**, **hasil hitung
+fungsi geometri/sprite/warna** terhadap WAT asli, dan **perilaku UNO** untuk
+aturan yang sudah diuji. Runtime Lua berjalan native; di WASM skrip hanya data.
 
 ## Struktur
 
@@ -30,6 +32,12 @@ diuji, tetapi belum dijalankan berdampingan dengan versi Lua aslinya.
 └── src/
     ├── lib.rs                 # deklarasi modul dan re-ekspor
     ├── geom.rs                # fungsi geometri dari WASM asli
+    ├── sprite.rs              # emisi quad sprite dari WAT asli
+    ├── mat4.rs                # matriks 4×4
+    ├── color.rs               # packing/blending warna
+    ├── trig_reduce.rs         # reduksi trigonometri tabel WAT
+    ├── lua.rs                 # runtime Lua: API skrip, timer, hook, dispatch
+    ├── lua_manager.rs         # banyak skrip: tick serentak, sebar event
     ├── uno.rs                 # aturan permainan UNO, bebas dari mesin Proton
     └── abi.rs                 # ekspor WebAssembly
 ```
