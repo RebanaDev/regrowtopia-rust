@@ -107,8 +107,8 @@ node scripts/verify-wasm.mjs --original-wat ../decompiled/regrowtopia.wat
   ada nama asli yang bisa dipulihkan.
 - Hasil dekompilasi ke pseudocode C bersifat lossy dan **tidak** bisa
   dikompilasi ulang. Karena itu pemindahan dilakukan dari WAT, bukan dari C.
-- Skrip Lua ditahan sebagai data dan **belum dijalankan**. Menjalankannya butuh
-  runtime Lua dan API Proton.
+- Skrip Lua dijalankan oleh runtime `rlua` (Lua 5.4) pada build native; pada
+  build WASM skrip tetap ditanam sebagai data karena `rlua` butuh C.
 - Antarmuka ekspor belum 1:1 dengan modul asli (lihat bagian di atas).
 
 ## Lisensi
