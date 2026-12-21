@@ -110,6 +110,7 @@ const expected = [
   "geom_scale_high_res",
   "geom_flag_to_scale",
   "geom_rect_corner_delta",
+  "geom_is_special_tile_id",
   "geom_rect_overlaps",
   "geom_rect_translate",
   "geom_rect_translate_scalars",
@@ -875,6 +876,14 @@ assert.equal(wasmExports.geom_scale_high_res(1, 480, 481), 2.028125047683716);
 assert.equal(wasmExports.geom_flag_to_scale(8), 0);
 assert.equal(wasmExports.geom_flag_to_scale(7), 1);
 assert.equal(wasmExports.geom_flag_to_scale(0), 1);
+
+// WAT 707: uji keanggotaan ID item/tile khusus.
+for (const id of [2216, 6298, 6966, 7100, 8898, 8900, 8902, 8904, 10066, 10236, 11168, 12890, 13058, 13264]) {
+  assert.equal(wasmExports.geom_is_special_tile_id(id), 1, `anggota ${id}`);
+}
+for (const id of [8899, 8901, 8906, 8908, 0, -5, 10065, 12889]) {
+  assert.equal(wasmExports.geom_is_special_tile_id(id), 0, `bukan anggota ${id}`);
+}
 
 // WAT 6162: selisih field record 24 byte ditulis ke area kerja.
 {

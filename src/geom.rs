@@ -935,6 +935,29 @@ pub fn rect_corner_delta(out: &mut [f32; 2], rec: &[f32; 6]) -> [f32; 2] {
     *out
 }
 
+/// WAT `707`: uji keanggotaan ID pada daftar item/tile khusus engine.
+///
+/// Keluaran `1` bila `id` ada dalam himpunan, selain itu `0`.
+#[must_use]
+pub fn is_special_tile_id(id: i32) -> bool {
+    matches!(
+        id,
+        2216 | 6298
+            | 6966
+            | 8898
+            | 8900
+            | 8902
+            | 8904
+            | 10066
+            | 10236
+            | 11168
+            | 12890
+            | 13058
+            | 13264
+            | 7100
+    )
+}
+
 /// WAT `393`: geser sudut (derajat, wrap 360) menuju `target` paling jauh
 /// `max_delta`, memilih arah putar terpendek.
 ///
@@ -1545,6 +1568,21 @@ mod tests {
             let got = rect_corner_delta(&mut out, &rec);
             assert_eq!(got[0].to_bits(), expected[0].to_bits(), "out0 {input:?}");
             assert_eq!(got[1].to_bits(), expected[1].to_bits(), "out1 {input:?}");
+        }
+    }
+
+    #[test]
+    fn is_special_tile_id_matches_wat() {
+        // Referensi dari harness wat2wasm+node pada badan WAT 707.
+        let member = [
+            2216, 6298, 6966, 7100, 8898, 8900, 8902, 8904, 10066, 10236, 11168, 12890, 13058,
+            13264,
+        ];
+        for id in member {
+            assert!(is_special_tile_id(id), "{id} harus anggota");
+        }
+        for id in [8899, 8901, 8906, 8908, 0, -5, 10065, 12889] {
+            assert!(!is_special_tile_id(id), "{id} harus bukan anggota");
         }
     }
 
