@@ -1485,6 +1485,12 @@ pub extern "C" fn color_lerp_packed_color(from: u32, to: u32, t: f32) -> u32 {
     crate::color::lerp_packed_color(from, to, t)
 }
 
+/// WAT 424: gabung warna dengan mask terbalik lalu skala kanal merah.
+#[unsafe(no_mangle)]
+pub extern "C" fn color_blend_inverted_mask(from: u32, to: u32, t: f32) -> u32 {
+    crate::color::blend_inverted_mask(from, to, t)
+}
+
 /// Skrip Lua yang ditanam di dalam modul WASM.
 ///
 /// Berkasnya disalin dari `reconstructed/lua/` dan disimpan di `lua/` supaya

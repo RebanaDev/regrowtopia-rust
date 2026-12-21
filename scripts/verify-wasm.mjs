@@ -21,6 +21,7 @@ const colorFunctions = [
   [3034, "color_scale_packed_alpha"],
   [454, "color_pack_palette_color"],
   [895, "color_lerp_packed_color"],
+  [424, "color_blend_inverted_mask"],
 ];
 
 const layoutAnchor = "geom_layout_anchor_offset";
@@ -947,6 +948,13 @@ assert.equal(wasmExports.color_lerp_packed_color(0x11223344, 0x55667788, 1) >>> 
 assert.equal(wasmExports.color_lerp_packed_color(0x11223344, 0x55667788, 0) >>> 0, 0x11223344);
 assert.equal(wasmExports.color_lerp_packed_color(0x00000000, 0xffffffff, 2) >>> 0, 0xfffffffe);
 assert.equal(wasmExports.color_lerp_packed_color(0x00000000, 0xffffffff, -1) >>> 0, 0x00000001);
+// WAT 424: gabung warna dengan mask terbalik.
+assert.equal(wasmExports.color_blend_inverted_mask(0xffffffff, 0x0f0f0f0f, 0.5) >>> 0, 0x0f0f0f07);
+assert.equal(wasmExports.color_blend_inverted_mask(0xffffffff, 0xffffffff, 0.5) >>> 0, 0xffffff7f);
+assert.equal(wasmExports.color_blend_inverted_mask(0xffffffff, 0xffffffff, 1) >>> 0, 0xffffffff);
+assert.equal(wasmExports.color_blend_inverted_mask(0x12345678, 0x87654321, 0.5) >>> 0, 0);
+assert.equal(wasmExports.color_blend_inverted_mask(0x80ff80ff, 0, 1) >>> 0, 0);
+assert.equal(wasmExports.color_blend_inverted_mask(0x80ff80ff, 0, 0.25) >>> 0, 0);
 
 for (const [, name, , divisor] of quantizationFunctions) {
   const run = wasmExports[name];

@@ -77,6 +77,35 @@ pub fn lerp_packed_color(from: u32, to: u32, t: f32) -> u32 {
     (channel(0, 255) + channel(24, 255) + channel(16, 255) + channel(8, 255)) as u32
 }
 
+/// WAT 424: gabungkan warna `from` dengan `to` yang ditafsirkan sebagai mask
+/// terbalik, lalu skala kanal merah dengan `t`.
+///
+/// Bila `to != -1`, tiap kanal = `max(from_ch - (!to_ch & 255), 0)`. Bila
+/// `to == -1` dan `t != 1`, kanal diambil langsung dari `from`. Kanal merah
+/// (byte rendah) dikalikan `t` dengan `trunc_sat` ke u32 sebelum digabung.
+#[must_use]
+pub fn blend_inverted_mask(from: u32, to: u32, t: f32) -> u32 {
+    let (red, green, blue, alpha) = if to != u32::MAX {
+        let inv = !to;
+        let sub = |shift: u32, mask: u32| {
+            let diff = ((from >> shift) & mask) as i32 - ((inv >> shift) & mask) as i32;
+            if diff > 0 { diff } else { 0 }
+        };
+        (sub(0, 255), sub(8, 255), sub(16, 255), sub(24, 255))
+    } else if t == 1.0 {
+        return from;
+    } else {
+        (
+            (from & 255) as i32,
+            ((from >> 8) & 255) as i32,
+            ((from >> 16) & 255) as i32,
+            (from >> 24) as i32,
+        )
+    };
+    let scaled_red = (t * red as f32) as u32;
+    scaled_red | ((blue as u32) << 16) | ((green as u32) << 8) | ((alpha as u32) << 24)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +126,26 @@ mod tests {
                 lerp_packed_color(from, to, t),
                 want,
                 "lerp({from:#010x}, {to:#010x}, {t})"
+            );
+        }
+    }
+
+    #[test]
+    fn blend_inverted_mask_matches_wat() {
+        // Referensi dari harness wat2wasm+node pada badan WAT 424.
+        let cases: [(u32, u32, f32, u32); 6] = [
+            (0xffff_ffff, 0x0f0f_0f0f, 0.5, 0x0f0f_0f07),
+            (0xffff_ffff, 0xffff_ffff, 0.5, 0xffff_ff7f),
+            (0xffff_ffff, 0xffff_ffff, 1.0, 0xffff_ffff),
+            (0x1234_5678, 0x8765_4321, 0.5, 0x0000_0000),
+            (0x80ff_80ff, 0x0000_0000, 1.0, 0x0000_0000),
+            (0x80ff_80ff, 0x0000_0000, 0.25, 0x0000_0000),
+        ];
+        for (from, to, t, want) in cases {
+            assert_eq!(
+                blend_inverted_mask(from, to, t),
+                want,
+                "blend({from:#010x}, {to:#010x}, {t})"
             );
         }
     }
