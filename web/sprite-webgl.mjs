@@ -1,4 +1,50 @@
 /**
+ * Buat kait opt-in untuk createSpriteWebGL(gl, source, hooks). textureState(handle)
+ * memberi metadata hidup untuk reuse dan boleh menyertakan webglTexture. Nilai
+ * undefined tidak mengubah binding; null melepas binding pada unit tekstur aktif.
+ * Pemanggil memiliki tekstur, program, unit aktif, dan persamaan/faktor awal blend.
+ * setColorFixed(r, g, b, a) opsional meneruskan state warna konstan 16.16, bukan
+ * warna vertex; hook ini tidak memilih shader atau mengubah atribut RGBA batch.
+ * Faktor mengikuti jalur blendFunc WAT 745, bukan varian bersyarat blendFuncSeparate.
+ * State lama pemanggil tidak dipulihkan; callback harus sinkron dan tidak melempar.
+ */
+export function createLegacySpriteMaterialHooks(gl, { textureState, setColorFixed } = {}) {
+    const factors = [undefined, [gl.SRC_ALPHA, gl.ONE], [gl.ONE, gl.ONE_MINUS_SRC_ALPHA],
+        [gl.DST_COLOR, gl.ZERO], [gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA]];
+    const white = () => setColorFixed?.(65536, 65536, 65536, 65536);
+    const needsBlend = (texture, mode, color) => mode !== 0 || color !== 0xffffffff ||
+        (textureState?.(texture)?.flags & 1) !== 0;
+    const tint = (color, scale) => setColorFixed?.(
+        ((color >>> 8) & 255) * scale, ((color >>> 16) & 255) * scale,
+        (color >>> 24) * scale, (color & 255) << 8,
+    );
+    return {
+        textureState,
+        bindTexture(handle) {
+            // WAT 2785 mengikat TEXTURE_2D; registry/pemuatan tekstur bukan bagian adapter.
+            const binding = textureState?.(handle)?.webglTexture;
+            if (binding !== undefined) gl.bindTexture(gl.TEXTURE_2D, binding);
+        },
+        begin() { gl.enable(gl.BLEND); white(); }, // WAT 470
+        apply({ texture, blendMode, color }) { // WAT 2786
+            // Putih tanpa flag dan mode 0 membiarkan blend serta warna tetap.
+            if (!needsBlend(texture, blendMode, color)) return;
+            gl.enable(gl.BLEND);
+            const pair = factors[blendMode];
+            if (pair) gl.blendFunc(...pair);
+            if (blendMode >= 0 && blendMode <= 4) tint(color, blendMode === 2 ? color & 255 : 256);
+        },
+        reset({ texture, blendMode, color }) { // WAT 2779
+            if (!needsBlend(texture, blendMode, color)) return;
+            white();
+            gl.disable(gl.BLEND);
+            if (blendMode !== 0) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        },
+        end() { gl.disable(gl.BLEND); white(); }, // WAT 470
+    };
+}
+
+/**
  * Buat satu antrean Rust per konteks WebGL dari byte/modul WASM fitur sprite-webgl.
  * Pemanggil menyiapkan program (lokasi 0: XY, 1: UV, 2: RGBA), viewport dan state
  * render. Adapter memakai VAO aktif, menonaktifkan atribut yang dipakainya, dan
@@ -8,8 +54,8 @@
  * { textureId, textureNameLen, flags }, bindTexture(handle), serta
  * apply/reset({ texture, blendMode, color }) dengan warna 0xBBGGRRAA.
  * Tanpa textureState, objek dianggap hilang untuk keputusan reuse material;
- * kait lain default no-op. Bind tekstur, shader, blending dan pemulihan state
- * material lama tidak diimplementasikan. Kait jangan mengubah VAO/atribut/
+ * kait lain default no-op. Pakai createLegacySpriteMaterialHooks untuk opt-in
+ * blending dan binding material. Kait jangan mengubah VAO/atribut/
  * binding buffer, masuk kembali ke antrean, atau melempar; buang instance
  * jika flush gagal atau konteks hilang. Panggil dispose bila sudah selesai.
  */
