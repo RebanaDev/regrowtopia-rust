@@ -278,6 +278,71 @@ pub extern "C" fn geom_surface_tile_lookup(
     .map_or(0, |(fg, flags, _)| u32::from(fg) | (u32::from(flags) << 16))
 }
 
+/// Klasifikasikan item dan tulis simpul rekaman yang menunjuk tile ke area kerja.
+/// `grid_bounds` memuat [gx, gy, gw, gh]; `col`, `row` koordinat kisi;
+/// `grid_width` lebar array grid. `tile_fg`, `tile_flags`, `tile_extra` adalah
+/// data cell tegel. `item_at` dipilih melalui slot: `item_slot` cocok dengan
+/// foreground tegel. Mengembalikan 0 jika tidak ada geometri yang ditulis.
+#[unsafe(no_mangle)]
+pub extern "C" fn geom_surface_tile_vertices(
+    item_id: u32,
+    attributes: u32,
+    width: f32,
+    height: f32,
+    observer_x: f32,
+    wet_strength: f32,
+    right_blocked: u32,
+    gx: i32,
+    gy: i32,
+    gw: i32,
+    gh: i32,
+    col: i32,
+    row: i32,
+    grid_width: i32,
+    tile_fg: u16,
+    tile_flags: u16,
+    tile_extra: u32,
+    item_slot: u32,
+) -> u32 {
+    use crate::sprite::surface::{ObstacleRow, SurfaceItem, SurfaceQuad, WetFilm};
+
+    let (positions, mask_uv, _) = read_surface_inputs();
+    let screen = [width, height];
+    let wet = WetFilm {
+        strength: wet_strength,
+        right_blocked: right_blocked != 0,
+    };
+    let item = SurfaceItem {
+        id: item_id,
+        item_type: attributes as u8,
+        byte_5: (attributes >> 8) as u8,
+        byte_52: (attributes >> 16) as u8,
+    };
+    let Some(quad) = SurfaceQuad::from_item_with_tile(
+        positions,
+        mask_uv,
+        item,
+        screen,
+        observer_x,
+        wet,
+        [gx, gy, gw, gh],
+        col,
+        row,
+        grid_width,
+        move |_| {
+            Some(ObstacleRow {
+                foreground: tile_fg,
+                flags: tile_flags,
+                extra_kind: tile_extra,
+            })
+        },
+        move |slot| (u32::from(slot) == item_slot).then(|| item),
+    ) else {
+        return 0;
+    };
+    write_surface_quad(quad, screen)
+}
+
 /// Klasifikasikan item dan tulis simpul rekaman tanpa tile ke area kerja.
 /// `attributes` memuat tipe item, byte 5, lalu byte 52 dari bit rendah.
 #[unsafe(no_mangle)]

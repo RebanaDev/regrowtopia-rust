@@ -288,6 +288,11 @@ impl SurfaceQuad {
     /// Klasifikasi dan geometri WAT 4596 untuk rekaman yang menunjuk tile.
     /// Menggunakan lookup tegel melalui `tile_at` dan pemindaian kolom
     /// penghalang `first_blocking_row` untuk menentukan flag film basah.
+    ///
+    /// `tile_at` menyelesaikan entri tegel dalam grid berdasarkan indeks
+    /// linear `row * grid_width + col`. `item_at` menyelesaikan ID foreground
+    /// tegel menjadi definisi item (untuk membaca `byte_52` sebagai flag
+    /// pemblokir film basah kanan).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn from_item_with_tile(
@@ -297,11 +302,12 @@ impl SurfaceQuad {
         screen: [f32; 2],
         observer_x: f32,
         wet: WetFilm,
-        _grid_bounds: [i32; 4],
-        _col: i32,
-        _row: i32,
-        _grid_width: i32,
-        _tile_at: impl Fn(i32) -> Option<ObstacleRow>,
+        grid_bounds: [i32; 4],
+        col: i32,
+        row: i32,
+        grid_width: i32,
+        tile_at: impl Fn(i32) -> Option<ObstacleRow>,
+        item_at: impl Fn(u16) -> Option<SurfaceItem>,
     ) -> Option<Self> {
         let [width, height] = screen;
         if !(width > 0.0 && height > 0.0) {
@@ -325,12 +331,27 @@ impl SurfaceQuad {
                 (SurfaceKind::Reflective, w, 0)
             }
             ReflectionClass::Mirror => (SurfaceKind::Mirror, 0.0, 0),
-            ReflectionClass::None if wet.strength <= 0.0 => return None,
-            ReflectionClass::None => (
-                SurfaceKind::WetFilm,
-                wet.strength,
-                1 | (u32::from(!wet.right_blocked) << 1),
-            ),
+            ReflectionClass::None => {
+                // Rekaman yang menunjuk tile: cek apakah foreground tegel
+                // cocok dengan ID item rekaman. Jika cocok, film basah aktif
+                // dengan right_blocked dari byte_52 tegel (WAT 4596).
+                let mut wet_film = wet;
+                if let Some((fg, _, _)) = tile_lookup(grid_bounds, col, row, grid_width, &tile_at)
+                    && fg != 0
+                    && u32::from(fg) == item.id
+                    && let Some(tile_item) = item_at(fg)
+                {
+                    wet_film.right_blocked = tile_item.byte_52 == 1;
+                }
+                if wet_film.strength <= 0.0 {
+                    return None;
+                }
+                (
+                    SurfaceKind::WetFilm,
+                    wet_film.strength,
+                    1 | (u32::from(!wet_film.right_blocked) << 1),
+                )
+            }
             ReflectionClass::Flagged => unreachable!(),
         };
         let quad = Self {
@@ -451,5 +472,61 @@ mod tests {
         ];
         let found = first_blocking_row(&rows, 1, |id| (id == 1).then(|| item(0)));
         assert_eq!(found, 2);
+    }
+
+    #[test]
+    fn from_item_with_tile_cocok_tetap_wet_film() {
+        let positions = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let mask = [[0.0, 0.0]; 4];
+        let item = SurfaceItem { id: 7, item_type: 0, byte_5: 0, byte_52: 0 };
+        let screen = [100.0, 100.0];
+        let wet = WetFilm { strength: 0.5, right_blocked: false };
+        let grid = [0, 0, 2, 2];
+        let col = 1;
+        let row = 0;
+        let grid_width = 2;
+
+        // Foreground tegel cocok dengan id item, byte_52 == 1 -> right_blocked.
+        let tile_at = |idx| {
+            (idx == row * grid_width + col).then_some(ObstacleRow {
+                foreground: 7,
+                flags: 0,
+                extra_kind: 0,
+            })
+        };
+        let item_at = |id| (id == 7).then_some(SurfaceItem { id: 7, item_type: 0, byte_5: 0, byte_52: 1 });
+        let quad = SurfaceQuad::from_item_with_tile(
+            positions, mask, item, screen, 0.0, wet, grid, col, row, grid_width, tile_at, item_at,
+        ).unwrap();
+        assert_eq!(quad.kind, SurfaceKind::WetFilm);
+        assert_eq!(quad.edge_flags, 1);
+    }
+
+    #[test]
+    fn from_item_with_tile_tidak_cocok_tetap_wet_film() {
+        let positions = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let mask = [[0.0, 0.0]; 4];
+        let item = SurfaceItem { id: 7, item_type: 0, byte_5: 0, byte_52: 0 };
+        let screen = [100.0, 100.0];
+        let wet = WetFilm { strength: 0.5, right_blocked: false };
+        let grid = [0, 0, 2, 2];
+        let col = 1;
+        let row = 0;
+        let grid_width = 2;
+
+        // Foreground tegel berbeda dari id item -> tidak ada perubahan right_blocked.
+        let tile_at = |idx| {
+            (idx == row * grid_width + col).then_some(ObstacleRow {
+                foreground: 8,
+                flags: 0,
+                extra_kind: 0,
+            })
+        };
+        let item_at = |id| (id == 8).then_some(SurfaceItem { id: 8, item_type: 0, byte_5: 0, byte_52: 1 });
+        let quad = SurfaceQuad::from_item_with_tile(
+            positions, mask, item, screen, 0.0, wet, grid, col, row, grid_width, tile_at, item_at,
+        ).unwrap();
+        assert_eq!(quad.kind, SurfaceKind::WetFilm);
+        assert_eq!(quad.edge_flags, 3);
     }
 }
