@@ -151,6 +151,15 @@ function convOp(t) {
     case "i64.trunc_f32_u": return `((f32::from_bits(s.pop().unwrap() as u32)) as u64 as i64)`;
     case "i64.trunc_f64_s": return `((f64::from_bits(s.pop().unwrap() as u64)) as i64)`;
     case "i64.trunc_f64_u": return `((f64::from_bits(s.pop().unwrap() as u64)) as u64 as i64)`;
+    // trunc_sat: NaN → 0, di luar jangkauan → clamp (Rust `as` sudah saturating sejak 1.45).
+    case "i32.trunc_sat_f32_s": return `((f32::from_bits(s.pop().unwrap() as u32)) as i32) as i64`;
+    case "i32.trunc_sat_f32_u": return `((f32::from_bits(s.pop().unwrap() as u32)) as u32 as i32) as i64`;
+    case "i32.trunc_sat_f64_s": return `((f64::from_bits(s.pop().unwrap() as u64)) as i32) as i64`;
+    case "i32.trunc_sat_f64_u": return `((f64::from_bits(s.pop().unwrap() as u64)) as u32 as i32) as i64`;
+    case "i64.trunc_sat_f32_s": return `((f32::from_bits(s.pop().unwrap() as u32)) as i64)`;
+    case "i64.trunc_sat_f32_u": return `((f32::from_bits(s.pop().unwrap() as u32)) as u64 as i64)`;
+    case "i64.trunc_sat_f64_s": return `((f64::from_bits(s.pop().unwrap() as u64)) as i64)`;
+    case "i64.trunc_sat_f64_u": return `((f64::from_bits(s.pop().unwrap() as u64)) as u64 as i64)`;
     default: return null;
   }
 }
@@ -161,9 +170,12 @@ function gen(id) {
   {
     const headerRe = /\s*\((param|result|local)\b[^)]*\)/y;
     let pos = 0;
+    // Parameter bernama (`(param $x i32)`) dicocokkan per entri, bukan per grup.
+    const namedRe = /\s*\(param\s+\$[^)]*\)/y;
     for (;;) {
       headerRe.lastIndex = pos;
-      const mm = headerRe.exec(raw);
+      namedRe.lastIndex = pos;
+      const mm = headerRe.exec(raw) || namedRe.exec(raw);
       if (!mm) break;
       pos = mm.index + mm[0].length;
     }
@@ -182,10 +194,15 @@ function gen(id) {
     .replace(/;;[^\n]*/g, " ")
     .replace(/\(;[^;]*?;\)/g, " ")
     // `if (result i32)  ;; label = @9` → setelah komentar dibuang: `if (result i32)  `
-    .replace(/\(result\s+([^)]*)\)/g, " result $1 ");
+    .replace(/\(result\s+([^)]*)\)/g, " result $1 ")
+    // Param/result/local hanya ada di header (sudah dipotong); `(type $t)` di instruksi
+    // (mis. call_indirect) dibuang agar tidak dianggap instruksi.
+    .replace(/\(type\s+\S+\)/g, " ");
   const toks = [];
   for (let ln of text.split("\n")) {
-    ln = ln.replace(/^\s*(local|param|type)\b[^()]*\)/, " ");
+    // Hanya deklarasi ber-kurung `(local i32 ...)`; jangan sentuh instruksi `local.get 0)`
+    // (baris terakhir badan fungsi menempel dengan `)` penutup fungsi).
+    ln = ln.replace(/^\s*\((local|param|type)\b[^()]*\)/, " ");
     const toksLn = [];
     const re = /"((?:[^"\\]|\\.)*)"|\(|\S+/g;
     let mm;
@@ -225,6 +242,22 @@ function gen(id) {
   let lbl = 0;
   const pad = () => "    ".repeat(depth + 1);
   const L = (s) => lines.push(pad() + s);
+  const pushBlock = (b) => {
+    blocks.push(b);
+    depth++;
+  };
+  const popBlock = () => {
+    const b = blocks.pop();
+    depth--;
+    return b;
+  };
+  // DEBUG: telusuri asal blok yang salah indentasi.
+  if (process.env.W2R_DEBUG) {
+    lines.push = (v) => {
+      if (/^\s+('b2: \{|r0 = s\.pop)/.test(v)) console.error(`[${v.trim().slice(0, 30)}] depth=${depth} blocks=${blocks.map((b) => `${b.kind}${b.rt ? "*" : ""}#${b.label}`).join(",")}`);
+      return Array.prototype.push.call(lines, v);
+    };
+  }
   const callees = [];
 
   const resultType = () => {
@@ -252,23 +285,31 @@ function gen(id) {
   // `br` ke label blok = lompat ke AKHIR blok (bawa nilai result bila ada).
   // `br` ke label loop = lompat ke AWAL loop (continue). `br` ke label fungsi = return.
   // `br` ke label `if` = keluar dari `if` itu (bukan `else`-nya).
-  // Nilai result blok yang dilewati tersimpan di `rN` (lihat `end`), jadi `br` cukup membuang
-  // nilai stack milik blok ber-`else` di atas target dan mendorong `rN` blok target.
-  // `if` ber-result selalu lewat `rN` (blok if bertipe unit), tak peduli ada `else` atau tidak.
+  // Wasm menjamin tinggi stack saat `br` = tinggi saat blok dibuka + arity, jadi tak perlu potong stack.
+  // Kecuali `br` yang menembus `if` tanpa `else`: tinggi stack di dalamnya bisa di bawah baseline
+  // (mis. `if { drop }`), jadi nilai result blok yang dilewati diambil dari `rN` yang sudah siap.
   const jumpTo = (b, cond) => {
     const pops = (n) => Array(n).fill("s.pop().unwrap();").join(" ");
     const k = blocks.lastIndexOf(b);
     const above = blocks.slice(k + 1);
     const between = above.reduce((acc, x) => acc + (x.rt && x.hasElse ? pops(1) : ""), "");
-    const push = b.rt ? ` s.push(${b.resVar});` : "";
     let tail;
     if (b.fn) tail = retTailStr();
     else if (b.kind === "loop") tail = `continue 'l${b.label};`;
     else if (b.kind === "if") {
-      tail = b.rt ? `${b.resVar} = s.pop().unwrap(); break '${b.outer};${push}` : `break '${b.outer};`;
-    } else if (b.rt) tail = `let rv = s.pop().unwrap(); ${between}break '${b.outer} (rv);`;
-    else tail = `${between}break '${b.outer};`;
-    return cond ? `if s.pop().unwrap() != 0 { ${tail} }` : `${tail}`;
+      // if ber-result: tulis variabel hasil lalu lompat (blok if sendiri bertipe unit).
+      tail = b.rt ? `${b.resVar} = s.pop().unwrap(); break '${b.outer};` : `break '${b.outer};`;
+    } else if (b.rt) {
+      // Blok ber-result selalu membawa hasil lewat `rN` (bukan `break (rv)`) supaya semua
+      // jalur lompat punya tipe sama: isi `rN`, `break` polos, lalu `s.push(rN)` di luar `};`.
+      // Nilai blok ber-result yang dilewati sudah didorong `end`-nya masing-masing, buang dulu.
+      const outRt = above.filter((x) => x.rt).length;
+      const outPops = outRt ? pops(outRt) : "";
+      tail = `${b.resVar} = ${pops(1)}${outPops}${between}break '${b.outer};`;
+    } else tail = `${between}break '${b.outer};`;
+    // Blok ber-result selalu `break` tanpa nilai lalu `rN`-nya didorong di luar `};`,
+    // jadi tidak ada nilai tambahan yang perlu didorong di sini.
+    return cond ? `if s.pop().unwrap() != 0 { ${tail} }` : tail;
   };
 
   const op = (t) => {
@@ -285,23 +326,22 @@ function gen(id) {
         if (t === "loop") {
           if (rt) L(`let mut ${rv}: i64 = 0;`);
           L(`'l${l}: loop {`);
-          blocks.push({ kind: "loop", label: l, rt, resVar: rv, outer });
-          depth++;
+          pushBlock({ kind: "loop", label: l, rt, resVar: rv, outer });
           return;
         }
         if (t === "if") {
-          // Blok berlabel di luar `if` supaya `br` ke label `if` = keluar dari `if` itu
-          // (bukan masuk ke `else`). Hasil `if` ber-result ditulis ke `rN` oleh tiap cabang.
+          // `if` dijadikan blok bertipe unit: hasil ber-result selalu lewat `rN` yang diisi
+          // tiap cabang saat jatuh-tembus. `br` keluar `if` juga lewat label luar ini.
           if (rt) L(`let mut ${rv}: i64 = 0;`);
           L(`'${outer}: {`);
           L(`if s.pop().unwrap() != 0 {`);
-          blocks.push({ kind: "if", label: l, rt, resVar: rv, outer });
-          depth++;
+          pushBlock({ kind: "if", label: l, rt, resVar: rv, outer });
           return;
         }
-        if (rt) L(`let ${rv}: i64 = '${outer}: {`); else L(`'${outer}: {`);
-        blocks.push({ kind: "block", label: l, rt, resVar: rv, outer });
-        depth++;
+        // blok ber-result: `rN` diisi saat `end`/`br`; `br` dari blok bersarang memakai `rN`.
+        if (rt) L(`let mut ${rv}: i64 = 0;`);
+        L(`'${outer}: {`);
+        pushBlock({ kind: "block", label: l, rt, resVar: rv, resId: rv, outer });
         return;
       }
       case "else": {
@@ -314,9 +354,8 @@ function gen(id) {
         return;
       }
       case "end": {
-        const b = blocks.pop();
+        const b = popBlock();
         if (!b) return;
-        depth--;
         if (b.kind === "loop") {
           // jatuh-tembus loop = keluar loop; bila ber-result nilainya dari puncak stack.
           if (b.rt) L(`    ${b.resVar} = s.pop().unwrap();`);
@@ -329,9 +368,16 @@ function gen(id) {
           L(`};`);
           if (b.rt) L(`s.push(${b.resVar});`);
         } else {
-          if (b.rt) L(`    break '${b.outer} (s.pop().unwrap());`);
-          L(`};`);
-          if (b.rt) L(`s.push(${b.resVar});`);
+          // Blok ber-result: hasil selalu lewat `rN`; `br` sudah `break` polos, jadi
+          // jatuh-tembusnya juga begitu, lalu nilainya didorong di luar `};`.
+          if (b.rt) {
+            L(`    ${b.resVar} = s.pop().unwrap();`);
+            L(`};`);
+            L(`s.push(${b.resVar});`);
+          } else {
+            L(`break '${b.outer};`);
+            L(`};`);
+          }
         }
         return;
       }
@@ -405,15 +451,18 @@ function gen(id) {
   };
 
   // Wadah `'bX` untuk seluruh badan fungsi: target `br` yang menembus blok bersarang.
-  const fnBlock = { kind: "block", label: lbl++, outer: `__fn`, fn: true };
+  const fnBlock = { kind: "block", label: lbl++, outer: `__fn`, fn: true, rt: false };
   lbl++;
-  blocks.push(fnBlock);
-  depth++;
-  while (i < toks.length) op(next());
+  pushBlock(fnBlock);
+  while (i < toks.length) {
+    const t0 = toks[i];
+    op(next());
+    if (process.env.W2R_DEBUG && (t0 === "block" || t0 === "loop" || t0 === "if" || t0 === "end" || t0 === "else"))
+      console.error(`${t0} -> depth=${depth} stack=[${blocks.map((b) => `${b.kind}#${b.label}${b.rt ? "*" : ""}`).join(",")}]`);
+  }
   // `if` Wasm selalu punya `end`; tanpa `else` tetap harus menutup blok Rust.
   while (blocks.length > 1) {
-    const b = blocks.pop();
-    depth--;
+    const b = popBlock();
     if (b.kind === "loop") {
       if (b.rt) L(`    ${b.resVar} = s.pop().unwrap();`);
       L(`    break 'l${b.label};`);
@@ -424,13 +473,16 @@ function gen(id) {
       L(`};`);
       if (b.rt) L(`s.push(${b.resVar});`);
     } else {
-      if (b.rt) L(`    break '${b.outer} (s.pop().unwrap());`);
+      if (b.rt) L(`    ${b.resVar} = s.pop().unwrap();`);
       L(`};`);
       if (b.rt) L(`s.push(${b.resVar});`);
     }
   }
   blocks.pop();
   depth--;
+  // Sisa penutup yang tertunda ditulis sebelum `break '__fn`.
+  L("// akhir");
+  lines.pop();
 
   const sig = params.map((t, k) => `mut l${k}: ${rty(t)}`).join(", ");
   const retTy = results[0] ? rty(results[0]) : "()";

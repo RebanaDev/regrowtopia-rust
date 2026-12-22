@@ -378,6 +378,78 @@ pub extern "C" fn wat_literal_2664(x: f64, y: f64, k: i32) -> f64 {
     crate::wat_literal::wat_2664(x, y, k)
 }
 
+/// WAT 424: baur warna ARGB `(warna, warna_lain, faktor)` — selisih per kanal + skala f32.
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_424(color: i32, other: i32, factor: f32) -> i32 {
+    crate::wat_literal::wat_424(color, other, factor)
+}
+
+/// WAT 820: aproksimasi f64 -> f32.
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_820(x: f64) -> f32 {
+    crate::wat_literal::wat_820(x)
+}
+
+/// WAT 822: aproksimasi f64 -> f32 (varian kedua).
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_822(x: f64) -> f32 {
+    crate::wat_literal::wat_822(x)
+}
+
+/// WAT 857: penskalaan f64 berdasarkan `k`.
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_857(x: f64, k: i32) -> f64 {
+    crate::wat_literal::wat_857(x, k)
+}
+
+/// WAT 880: uji keanggotaan himpunan ID (16 nilai).
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_880(id: i32) -> i32 {
+    crate::wat_literal::wat_880(id)
+}
+
+/// WAT 895: campuran ARGB `(a, b, faktor)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_895(a: i32, b: i32, factor: f32) -> i32 {
+    crate::wat_literal::wat_895(a, b, factor)
+}
+
+/// WAT 1005: aproksimasi f32.
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_1005(x: f32) -> f32 {
+    crate::wat_literal::wat_1005(x)
+}
+
+/// WAT 1025: uji keanggotaan himpunan ID (br_table).
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_1025(id: i32) -> i32 {
+    crate::wat_literal::wat_1025(id)
+}
+
+/// WAT 1338: kernel f64 `(x, y, k)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_1338(x: f64, y: f64, k: i32) -> f64 {
+    crate::wat_literal::wat_1338(x, y, k)
+}
+
+/// WAT 1340: kernel f64 dua argumen.
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_1340(x: f64, y: f64) -> f64 {
+    crate::wat_literal::wat_1340(x, y)
+}
+
+/// WAT 1364: kernel f64 satu argumen.
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_1364(x: f64) -> f64 {
+    crate::wat_literal::wat_1364(x)
+}
+
+/// WAT 1371: uji keanggotaan himpunan ID (4 nilai).
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_1371(id: i32) -> i32 {
+    crate::wat_literal::wat_1371(id)
+}
+
 /// WAT 4792: langkah LCG MSVC lalu sisa bagi `modulus`.
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_lcg_rand_range(state: i32, modulus: i32) -> i32 {
