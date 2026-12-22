@@ -1633,6 +1633,28 @@ pub fn cmp_f128(a_lo: i64, a_hi: i64, b_lo: i64, b_hi: i64) -> i32 {
     res
 }
 
+/// WAT `1338`: kernel `cos(x) - y` dengan koreksi polinomial (ekspresi verbatim WAT).
+#[must_use]
+pub fn cos_kernel_correction_1338(x: f64, y: f64, k: i32) -> f64 {
+    let a0 = x;
+    let a1 = y;
+    let s = a0 * a0;
+    // local 5: polinomial sinus (pada s)
+    let t0 = s * s; // s*s
+    let t1 = s * t0; // s * s*s
+    let t2 = s * f64::from_bits(0x3de5d93a5acfd57c) + f64::from_bits(0xbe5ae5e68a2b9ceb);
+    let t3 = t1 * t2;
+    let t4 = s * (s * f64::from_bits(0x3ec71de357b1fe7d) + f64::from_bits(0xbf2a01a019c161d5))
+        + f64::from_bits(0x3f8111111110f8a6);
+    let s5 = t3 + t4;
+    // local 4: x * s
+    let s4 = a0 * s;
+    if k == 0 {
+        return s4 * (s * s5 + f64::from_bits(0xbfc5555555555549)) + a0;
+    }
+    a0 - (s * ((a1 * 0.5) - s4 * s5) - a1 + s4 * f64::from_bits(0x3fc5555555555549))
+}
+
 /// WAT `1340`: koreksi kosinus `f64` — `cos(x)` + sisa, bentuk `(A + B) - x*y`.
 ///
 /// Dieksekusi dengan urutan operasi persis seperti badan WAT.
@@ -2885,6 +2907,27 @@ mod tests {
         ];
         for (al, ah, bl, bh, want) in cases {
             assert_eq!(cmp_f128(al, ah, bl, bh), want, "1088({al},{ah},{bl},{bh})");
+        }
+    }
+
+    #[test]
+    fn cos_kernel_correction_1338_matches_wat() {
+        use crate::geom::cos_kernel_correction_1338;
+        // Acuan dari eksekusi WAT asli lewat harness (to_bits).
+        let cases: [(f64, f64, i32, u64); 6] = [
+            (0.0, 0.0, 0, 0x0000_0000_0000_0000),
+            (0.5, 0.0, 0, 0x3fde_aee8_744b_05f0),
+            (0.5, 1.0, 0, 0x3fde_aee8_744b_05f0),
+            (1.0, 0.0, 1, 0x3fea_ed54_8f09_0e5c),
+            (-1.0, 0.5, 3, 0xbfe2_ed54_8f09_0e5c),
+            (10.0, 2.0, -1, 0x407b_2e2d_27c5_a1b4),
+        ];
+        for (x, y, k, bits) in cases {
+            assert_eq!(
+                cos_kernel_correction_1338(x, y, k).to_bits(),
+                bits,
+                "1338({x},{y},{k})"
+            );
         }
     }
 
