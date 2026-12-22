@@ -16,6 +16,7 @@ pub mod mat4;
 pub mod sprite;
 mod trig_reduce;
 pub mod uno;
+pub mod wat_literal;
 
 #[cfg(target_arch = "wasm32")]
 pub mod abi;

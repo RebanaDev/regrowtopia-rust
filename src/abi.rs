@@ -340,6 +340,44 @@ pub extern "C" fn geom_shl_i64_wat(value: i64, shift: i64) -> i64 {
     shl_i64_wat(value, shift)
 }
 
+// --- translasi literal (src/wat_literal.rs), terverifikasi bit-exact ---
+
+/// WAT 536: `x * y / (x * y)` dengan normalisasi eksponen (hasil f32 verbatim).
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_536(x: f32, y: f32) -> f32 {
+    crate::wat_literal::wat_536(x, y)
+}
+
+/// WAT 707: predikat rentang ID.
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_707(id: i32) -> i32 {
+    crate::wat_literal::wat_707(id)
+}
+
+/// WAT 982: klasifikasi pasangan karakter (br_table 27 cabang).
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_982(a: i32, b: i32) -> i32 {
+    crate::wat_literal::wat_982(a, b)
+}
+
+/// WAT 1533: kernel f64 dua argumen.
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_1533(x: f64, y: f64) -> f64 {
+    crate::wat_literal::wat_1533(x, y)
+}
+
+/// WAT 1635: predikat rentang ID (memanggil 707).
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_1635(id: i32) -> i32 {
+    crate::wat_literal::wat_1635(id)
+}
+
+/// WAT 2664: kernel trigonometri f64 dengan cabang `k` (sin/cos + reduksi).
+#[unsafe(no_mangle)]
+pub extern "C" fn wat_literal_2664(x: f64, y: f64, k: i32) -> f64 {
+    crate::wat_literal::wat_2664(x, y, k)
+}
+
 /// WAT 4792: langkah LCG MSVC lalu sisa bagi `modulus`.
 #[unsafe(no_mangle)]
 pub extern "C" fn geom_lcg_rand_range(state: i32, modulus: i32) -> i32 {
